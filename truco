@@ -1,0 +1,749 @@
+import math
+import random
+import sys
+from array import array
+
+import pygame
+
+LARGURA, ALTURA, FPS = 1100, 700, 60
+VERDE, VERDE_ESCURO = (20, 104, 68), (12, 61, 42)
+CREME, TEXTO, OUROS, PRETO = (250, 246, 235), (239, 246, 241), (213, 69, 57), (28, 35, 39)
+NAIPES = [("♦", OUROS), ("♠", PRETO), ("♥", OUROS), ("♣", PRETO)]
+ORDEM = ["4", "5", "6", "7", "Q", "J", "K", "A", "2", "3"]
+FORCA_NAIPE, VALORES_APOSTA = {"♦": 1, "♠": 2, "♥": 3, "♣": 4}, [1, 3, 6, 9, 12]
+TEMAS = [
+    ((20, 104, 68), (12, 61, 42), "Verde clássico"),
+    ((37, 82, 128), (18, 39, 70), "Azul noturno"),
+    ((116, 55, 42), (62, 29, 25), "Madeira"),
+]
+
+
+class Carta:
+    def __init__(self, valor, naipe, cor):
+        self.valor, self.naipe, self.cor = valor, naipe, cor
+
+    def forca(self, manilha):
+        return 100 + FORCA_NAIPE[self.naipe] if self.valor == manilha else ORDEM.index(self.valor) + 1
+
+    def texto(self):
+        return self.valor + self.naipe
+
+
+class Baralho:
+    def __init__(self):
+        self.cartas = [Carta(valor, naipe, cor) for valor in ORDEM for naipe, cor in NAIPES]
+        random.shuffle(self.cartas)
+
+    def tirar(self):
+        return self.cartas.pop()
+
+
+class Jogador:
+    def __init__(self, nome):
+        self.nome, self.mao = nome, []
+
+    def receber(self, cartas):
+        self.mao = cartas
+
+
+class IA(Jogador):
+
+    def qualidade(self, manilha):
+        forcas = [carta.forca(manilha) for carta in self.mao]
+        return sum(forcas) / max(1, len(forcas)) + (18 if any(f > 100 for f in forcas) else 0)
+
+    def escolher_carta(self, mesa, manilha, equipe, dificil=False):
+        ordenadas = sorted(enumerate(self.mao), key=lambda item: item[1].forca(manilha))
+        na_mesa = [(i, item["carta"]) for i, item in enumerate(mesa) if item]
+        if not na_mesa:
+            if dificil:
+                sem_manilha = [item for item in ordenadas if item[1].valor != manilha]
+                if sem_manilha:
+                    return sem_manilha[min(1, len(sem_manilha) - 1)][0]
+            return ordenadas[min(1, len(ordenadas) - 1)][0]
+        maior = max(carta.forca(manilha) for _, carta in na_mesa)
+        lideres = [i for i, carta in na_mesa if carta.forca(manilha) == maior]
+        if len(lideres) == 1 and lideres[0] % 2 == equipe:
+            return ordenadas[0][0]  # A dupla já vence: preserva cartas fortes.
+        ganhadoras = [(i, carta) for i, carta in ordenadas if carta.forca(manilha) > maior]
+        escolha = (ganhadoras[0] if ganhadoras else ordenadas[0])
+        if dificil and escolha[1].valor == manilha and len(self.mao) > 1:
+            comuns = [item for item in ganhadoras if item[1].valor != manilha]
+            if comuns:
+                escolha = comuns[0]
+        return escolha[0]
+
+
+class Sons:
+
+    def __init__(self):
+        self.efeitos = {}
+        try:
+            pygame.mixer.init(frequency=22050, size=-16, channels=1)
+            self.efeitos = {
+                "carta": self.criar(210, .07), "truco": self.criar(105, .18),
+                "vitoria": self.criar(660, .22), "derrota": self.criar(130, .26),
+            }
+        except pygame.error:
+            pass
+
+    @staticmethod
+    def criar(frequencia, duracao):
+        taxa, total = 22050, int(22050 * duracao)
+        amostras = array("h", (int(11000 * math.sin(2 * math.pi * frequencia * i / taxa) * (1 - i / total))
+                              for i in range(total)))
+        return pygame.mixer.Sound(buffer=amostras.tobytes())
+
+    def tocar(self, efeito, volume):
+        som = self.efeitos.get(efeito)
+        if som and volume > 0:
+            som.set_volume(volume)
+            som.play()
+
+
+class Jogo:
+    def __init__(self):
+        pygame.init()
+        pygame.display.set_caption("Truco Paulista")
+        self.tela = pygame.display.set_mode((LARGURA, ALTURA))
+        self.relogio = pygame.time.Clock()
+        self.fonte = pygame.font.SysFont("segoeui", 22)
+        self.media = pygame.font.SysFont("segoeui", 29, bold=True)
+        self.grande = pygame.font.SysFont("segoeui", 52, bold=True)
+        self.pequena = pygame.font.SysFont("segoeui", 17)
+        self.config = {"volume": .65, "velocidade": 1.0, "tela_cheia": False,
+                       "tema": 0, "verso": 0, "nome": "Você", "dificuldade": "Normal"}
+        self.estatisticas = {"vitorias": 0, "derrotas": 0, "aceitos": 0, "corridos": 0}
+        self.sons = Sons()
+        self.editando_nome = False
+        self.nome_antes_edicao = "Você"
+        self.estado, self.botoes, self.mensagem, self.human_rects = "menu", {}, "", []
+
+
+    def iniciar_partida(self, modo):
+        self.modo = modo
+        nome = self.config["nome"]
+        self.jogadores = [Jogador(nome), IA("IA")] if modo == 1 else [
+            Jogador(nome), IA("IA esquerda"), IA("Parceiro"), IA("IA direita")]
+        self.total_jogadores, self.pontos = len(self.jogadores), [0, 0]
+        self.mao_inicial = random.choice([0, 1])
+        self.nova_mao(inicial=True)
+        self.estado = "jogo"
+
+    def equipe(self, jogador):
+        return jogador % 2
+
+    def nome_equipe(self, equipe):
+        if self.modo == 1:
+            return self.jogadores[0].nome if equipe == 0 else "IA"
+        return f"Dupla {self.jogadores[0].nome}" if equipe == 0 else "Dupla IA"
+
+    def proximo_jogador(self, jogador):
+        return (jogador + 1) % self.total_jogadores
+
+    def nova_mao(self, inicial=False):
+        if not inicial:
+            self.mao_inicial = (self.mao_inicial + 1) % self.total_jogadores
+        self.baralho = Baralho()
+        for jogador in self.jogadores:
+            jogador.receber([self.baralho.tirar() for _ in range(3)])
+        self.vira = self.baralho.tirar()
+        self.manilha = ORDEM[(ORDEM.index(self.vira.valor) + 1) % len(ORDEM)]
+        self.aposta, self.rodadas = 1, []
+        # Após um aceite, só quem respondeu ao último pedido pode aumentar novamente.
+        self.equipe_que_pode_aumentar = None
+        self.mesa = [None] * self.total_jogadores
+        self.lider = self.turno = self.mao_inicial
+        self.equipe_mao = self.equipe(self.mao_inicial)
+        self.mao_de_onze = None
+        self.mao_de_ferro = self.pontos == [11, 11]
+        if not self.mao_de_ferro and 11 in self.pontos:
+            self.mao_de_onze = self.pontos.index(11)
+            self.aposta = 3
+        self.aposta_bloqueada = self.mao_de_onze is not None or self.mao_de_ferro
+        self.cartas_jogadas, self.ultima_rodada = [], None
+        self.fase, self.pendente = "distribuir", None
+        self.inicio_distribuicao, self.cartas_distribuidas = pygame.time.get_ticks(), 0
+        if self.mao_de_ferro:
+            self.mensagem = "Mão de ferro! Sem aumentos nesta mão decisiva."
+        elif self.mao_de_onze is not None:
+            self.mensagem = f"Mão de onze da {self.nome_equipe(self.mao_de_onze)}: vale 3 e não há Truco."
+        else:
+            self.mensagem = "Embaralhando e distribuindo as cartas..."
+
+    def proxima_aposta(self, atual):
+        indice = VALORES_APOSTA.index(atual)
+        return VALORES_APOSTA[indice + 1] if indice + 1 < len(VALORES_APOSTA) else None
+
+    def rotulo_aposta(self):
+        if self.aposta_bloqueada:
+            return "SEM TRUCO"
+        proxima = self.proxima_aposta(self.aposta)
+        return "TRUCO!" if proxima == 3 else f"PEDIR {proxima}!" if proxima else "APOSTA MÁXIMA"
+
+    def pode_propor_aposta(self, equipe):
+        if self.fase != "jogar" or self.aposta_bloqueada or not self.proxima_aposta(self.aposta):
+            return False
+        return self.aposta == 1 or self.equipe_que_pode_aumentar == equipe
+
+    def propor_aposta(self, jogador):
+        proxima = self.proxima_aposta(self.aposta)
+        origem = self.equipe(jogador)
+        if not proxima or not self.pode_propor_aposta(origem):
+            return
+        self.pendente = {"de": origem, "para": 1 - origem, "valor": proxima, "antiga": self.aposta}
+        self.fase, self.mensagem = "aposta", f"{self.jogadores[jogador].nome} pediu {proxima}!"
+        self.sons.tocar("truco", self.config["volume"])
+        self.tempo_ia = pygame.time.get_ticks() + 650
+
+    def forca_equipe(self, equipe):
+        qualidades = []
+        for indice, jogador in enumerate(self.jogadores):
+            if self.equipe(indice) != equipe:
+                continue
+            forcas = [carta.forca(self.manilha) for carta in jogador.mao]
+            bonus = 18 if any(forca > 100 for forca in forcas) else 0
+            qualidades.append(sum(forcas) / max(1, len(forcas)) + bonus)
+        return sum(qualidades) / len(qualidades)
+
+    def decisao_ia_aposta(self, proposta, equipe):
+        qualidade = self.forca_equipe(equipe) + random.uniform(-7, 7)
+        dificuldade = self.config["dificuldade"]
+        if dificuldade == "Fácil":
+            pesos = [2, 6, 1 if proposta < 12 else 0]
+            return random.choices(["correr", "aceitar", "aumentar"], pesos)[0]
+        if dificuldade == "Difícil":
+            vistas_altas = sum(carta.forca(self.manilha) >= 9 for carta in self.cartas_jogadas)
+            qualidade += min(4, vistas_altas) + (3 if self.pontos[equipe] < self.pontos[1 - equipe] else 0)
+        limite = {3: 11, 6: 17, 9: 24, 12: 31}[proposta]
+        if qualidade < limite - 4:
+            return "correr"
+        if proposta < 12 and qualidade > limite + 10 and random.random() < .42:
+            return "aumentar"
+        return "aceitar"
+
+    def ia_quer_apostar(self, jogador):
+        if not self.pode_propor_aposta(self.equipe(jogador)):
+            return False
+        exigencia = {1: 18, 3: 24, 6: 31, 9: 39}[self.aposta]
+        equipe = self.equipe(jogador)
+        if self.config["dificuldade"] == "Fácil":
+            return random.random() < .16
+        bonus = 0
+        if self.config["dificuldade"] == "Difícil":
+            bonus = sum(carta.forca(self.manilha) >= 9 for carta in self.cartas_jogadas) * .7
+            bonus += 3 if self.pontos[equipe] < self.pontos[1 - equipe] else 0
+        blefe = .12 if self.config["dificuldade"] == "Difícil" else .05
+        return self.forca_equipe(equipe) + random.uniform(-8, 8) + bonus > exigencia or random.random() < blefe
+
+    def responder_aposta(self, resposta):
+        if not self.pendente:
+            return
+        pedido = self.pendente
+        if resposta == "correr":
+            self.estatisticas["corridos"] += 1
+            self.concluir_mao(pedido["de"], pedido["antiga"], f"{self.nome_equipe(pedido['para'])} correu!")
+        elif resposta == "aceitar":
+            self.estatisticas["aceitos"] += 1
+            self.aposta, self.fase, self.pendente = pedido["valor"], "jogar", None
+            self.equipe_que_pode_aumentar = pedido["para"]
+            self.mensagem = f"{self.nome_equipe(pedido['para'])} aceitou: vale {self.aposta}!"
+            self.tempo_ia = pygame.time.get_ticks() + 500
+        elif resposta == "aumentar":
+            proxima = self.proxima_aposta(pedido["valor"])
+            if proxima:
+                self.pendente = {"de": pedido["para"], "para": pedido["de"], "valor": proxima,
+                                 "antiga": pedido["valor"]}
+                self.mensagem = f"{self.nome_equipe(pedido['para'])} aumentou para {proxima}!"
+                self.tempo_ia = pygame.time.get_ticks() + 650
+
+    def jogar_carta(self, jogador, indice):
+        if self.fase != "jogar" or jogador != self.turno or not self.jogadores[jogador].mao:
+            return
+        carta = self.jogadores[jogador].mao.pop(indice)
+        self.mesa[jogador] = {"carta": carta, "quando": pygame.time.get_ticks()}
+        self.cartas_jogadas.append(carta)
+        self.sons.tocar("carta", self.config["volume"])
+        self.mensagem = f"{self.jogadores[jogador].nome} jogou {carta.texto()}."
+        if all(self.mesa):
+            self.fase, self.tempo_resolver = "resolver", pygame.time.get_ticks() + 700
+        else:
+            self.turno, self.tempo_ia = self.proximo_jogador(jogador), pygame.time.get_ticks() + 520
+
+    def resolver_rodada(self):
+        maior = max(item["carta"].forca(self.manilha) for item in self.mesa)
+        lideres = [i for i, item in enumerate(self.mesa) if item["carta"].forca(self.manilha) == maior]
+        equipes_lideres = {self.equipe(i) for i in lideres}
+        vencedor = equipes_lideres.pop() if len(equipes_lideres) == 1 else -1
+        self.rodadas.append(vencedor)
+        numero = len(self.rodadas)
+        if vencedor == -1:
+            self.mensagem = f"A Rodada {numero} empatou! A mão mantém a vantagem."
+        else:
+            self.lider = next(i for i in lideres if self.equipe(i) == vencedor)
+            self.mensagem = f"{self.nome_equipe(vencedor)} venceu a Rodada {numero}."
+        self.ultima_rodada = vencedor
+        fim = self.vencedor_da_mao()
+        self.mesa = [None] * self.total_jogadores
+        if fim is None:
+            self.turno, self.fase, self.tempo_ia = self.lider, "jogar", pygame.time.get_ticks() + 580
+        else:
+            self.concluir_mao(fim, self.aposta, self.mensagem)
+
+    def vencedor_da_mao(self):
+        for equipe in (0, 1):
+            if self.rodadas.count(equipe) >= 2:
+                return equipe
+        if len(self.rodadas) == 2:
+            if self.rodadas[0] == -1 and self.rodadas[1] != -1:
+                return self.rodadas[1]
+            if self.rodadas[1] == -1 and self.rodadas[0] != -1:
+                return self.rodadas[0]
+            if self.rodadas == [-1, -1]:
+                return self.equipe_mao
+        if len(self.rodadas) == 3:
+            vencedores = [equipe for equipe in self.rodadas if equipe != -1]
+            return vencedores[0] if vencedores else self.equipe_mao
+        return None
+
+    def concluir_mao(self, equipe, pontos, texto):
+        self.pontos[equipe] = min(12, self.pontos[equipe] + pontos)
+        self.mensagem = f"{texto} {self.nome_equipe(equipe)} ganha {pontos} ponto(s)!"
+        if self.pontos[equipe] >= 12:
+            self.vencedor_final, self.estado = equipe, "vitoria"
+            self.estatisticas["vitorias" if equipe == 0 else "derrotas"] += 1
+            self.sons.tocar("vitoria" if equipe == 0 else "derrota", self.config["volume"])
+        else:
+            espera = int(1250 / self.config["velocidade"])
+            self.fase, self.tempo_nova_mao = "entre_maos", pygame.time.get_ticks() + espera
+
+    def atualizar(self):
+        agora = pygame.time.get_ticks()
+        if self.estado != "jogo":
+            return
+        if self.fase == "distribuir":
+            intervalo = max(35, int(100 / self.config["velocidade"]))
+            self.cartas_distribuidas = min(self.total_jogadores * 3, (agora - self.inicio_distribuicao) // intervalo)
+            if self.cartas_distribuidas >= self.total_jogadores * 3:
+                self.fase = "jogar"
+                if not self.mao_de_onze and not self.mao_de_ferro:
+                    self.mensagem = f"{self.jogadores[self.turno].nome} começa a mão."
+                self.tempo_ia = agora + 450
+        elif self.fase == "entre_maos" and agora >= self.tempo_nova_mao:
+            self.nova_mao()
+        elif self.fase == "resolver" and agora >= self.tempo_resolver:
+            self.resolver_rodada()
+        elif self.fase == "aposta" and self.pendente["para"] == 1 and agora >= self.tempo_ia:
+            self.responder_aposta(self.decisao_ia_aposta(self.pendente["valor"], 1))
+        elif self.fase == "jogar" and self.turno != 0 and agora >= self.tempo_ia:
+            if self.ia_quer_apostar(self.turno) and random.random() < .42:
+                self.propor_aposta(self.turno)
+            else:
+                ia = self.jogadores[self.turno]
+                if self.config["dificuldade"] == "Fácil" and random.random() < .55:
+                    indice = random.randrange(len(ia.mao))
+                else:
+                    indice = ia.escolher_carta(self.mesa, self.manilha, self.equipe(self.turno),
+                                                self.config["dificuldade"] == "Difícil")
+                self.jogar_carta(self.turno, indice)
+
+    # ---------- Desenho ----------
+
+    def texto(self, conteudo, fonte, cor=TEXTO, centro=None, pos=None):
+        imagem = fonte.render(str(conteudo), True, cor)
+        rect = imagem.get_rect(center=centro) if centro else imagem.get_rect(topleft=pos)
+        self.tela.blit(imagem, rect)
+        return rect
+
+    def botao(self, chave, rect, label, ativo=True, cor=(35, 139, 92)):
+        mouse = pygame.mouse.get_pos()
+        tom = tuple(min(255, valor + 18) for valor in cor) if ativo and rect.collidepoint(mouse) else cor
+        pygame.draw.rect(self.tela, tom if ativo else (74, 83, 79), rect, border_radius=12)
+        pygame.draw.rect(self.tela, (255, 255, 255), rect, 1, border_radius=12)
+        self.texto(label, self.fonte, TEXTO, centro=rect.center)
+        self.botoes[chave] = rect
+
+    def desenhar_carta(self, carta, rect, verso=False, destaque=False):
+        pygame.draw.rect(self.tela, (5, 35, 25), rect.move(3, 5), border_radius=9)
+        if verso:
+            estilos = [((36, 78, 145), (100, 164, 220)), ((115, 48, 51), (232, 158, 102)),
+                       ((65, 82, 70), (180, 210, 165))]
+            fundo, detalhe = estilos[self.config["verso"]]
+            pygame.draw.rect(self.tela, fundo, rect, border_radius=9)
+            interno = rect.inflate(-12, -12)
+            pygame.draw.rect(self.tela, detalhe, interno, 2, border_radius=6)
+            for linha in range(4):
+                pygame.draw.line(self.tela, detalhe, (interno.left, interno.top + 18 + linha * 24),
+                                 (interno.right, interno.top + linha * 24), 1)
+            return
+        pygame.draw.rect(self.tela, CREME, rect, border_radius=9)
+        pygame.draw.rect(self.tela, (255, 214, 80) if destaque else (44, 63, 60), rect, 2, border_radius=9)
+        self.texto(carta.valor, self.media, carta.cor, pos=(rect.left + 9, rect.top + 4))
+        self.texto(carta.naipe, self.fonte, carta.cor, pos=(rect.left + 12, rect.top + 39))
+        self.texto(carta.naipe, self.grande, carta.cor, centro=rect.center)
+        pequeno = self.pequena.render(carta.texto(), True, carta.cor)
+        self.tela.blit(pygame.transform.rotate(pequeno, 180), (rect.right - 35, rect.bottom - 29))
+
+    def desenhar_fundo(self):
+        verde, escuro, _ = TEMAS[self.config["tema"]]
+        self.tela.fill(escuro)
+        pygame.draw.ellipse(self.tela, verde, (80, 80, LARGURA - 160, ALTURA - 150))
+        pygame.draw.ellipse(self.tela, (62, 143, 98), (80, 80, LARGURA - 160, ALTURA - 150), 3)
+
+    def retangulo_carta(self, indice, total, y):
+        inicio = LARGURA // 2 - (total - 1) * 118 // 2 - 48
+        return pygame.Rect(inicio + indice * 118, y, 96, 136)
+
+    def desenhar_placar(self):
+        pygame.draw.rect(self.tela, (8, 43, 31), (0, 0, LARGURA, 68))
+        self.texto("TRUCO PAULISTA", self.media, centro=(160, 34))
+        self.texto(f"{self.nome_equipe(0).upper()}  {self.pontos[0]}", self.media, (255, 224, 112), centro=(445, 34))
+        self.texto("×", self.media, centro=(550, 34))
+        self.texto(f"{self.pontos[1]}  {self.nome_equipe(1).upper()}", self.media, (255, 224, 112), centro=(695, 34))
+        self.texto(f"Vale: {self.aposta}", self.fonte, centro=(875, 34))
+        self.botao("som", pygame.Rect(925, 13, 36, 42), "♪" if self.config["volume"] else "×", cor=(80, 104, 93))
+        self.botao("voltar_partida", pygame.Rect(968, 13, 112, 42), "VOLTAR", cor=(54, 109, 157))
+
+    def posicao_mesa(self, jogador):
+        if self.modo == 1:
+            return [pygame.Rect(385, 285, 96, 136), pygame.Rect(620, 285, 96, 136)][jogador]
+        return [pygame.Rect(502, 386, 96, 136), pygame.Rect(344, 282, 96, 136),
+                pygame.Rect(502, 225, 96, 136), pygame.Rect(660, 282, 96, 136)][jogador]
+
+    def mao_origem(self, jogador):
+        if jogador == 0:
+            return self.retangulo_carta(1, 3, 520)
+        if self.modo == 1 or jogador == 2:
+            return self.retangulo_carta(1, 3, 82)
+        return pygame.Rect(220 if jogador == 1 else 810, 280, 76, 108)
+
+    def cartas_visiveis(self, jogador):
+        if self.fase != "distribuir":
+            return len(self.jogadores[jogador].mao)
+        return sum(indice < self.cartas_distribuidas for indice in range(jogador, self.total_jogadores * 3,
+                                                                          self.total_jogadores))
+
+    def desenhar_maos_ia(self):
+        for jogador in range(1, self.total_jogadores):
+            cartas = self.jogadores[jogador].mao[:self.cartas_visiveis(jogador)]
+            if self.modo == 1 or jogador == 2:
+                for i in range(len(cartas)):
+                    mostrar = self.modo == 2 and jogador == 2 and self.mao_de_onze == 0
+                    self.desenhar_carta(cartas[i] if mostrar else None, self.retangulo_carta(i, len(cartas), 82),
+                                        verso=not mostrar)
+            else:
+                x = 220 if jogador == 1 else 810
+                for i in range(len(cartas)):
+                    self.desenhar_carta(None, pygame.Rect(x, 225 + i * 36, 70, 100), verso=True)
+        if self.modo == 2:
+            self.texto("PARCEIRO", self.pequena, (210, 231, 218), centro=(550, 72))
+            self.texto("IA", self.pequena, centro=(255, 202))
+            self.texto("IA", self.pequena, centro=(845, 202))
+
+    def desenhar_historico(self):
+        area = pygame.Rect(18, 250, 190, 130)
+        pygame.draw.rect(self.tela, (8, 43, 31), area, border_radius=10)
+        self.texto("HISTÓRICO", self.pequena, (255, 224, 112), centro=(113, 266))
+        for indice in range(3):
+            y = 279 + indice * 30
+            if indice >= len(self.rodadas):
+                texto, cor = f"Rodada {indice + 1}: —", (184, 201, 190)
+            elif self.rodadas[indice] == -1:
+                texto, cor = f"Rodada {indice + 1}: Empate", (215, 215, 170)
+            else:
+                equipe = self.rodadas[indice]
+                texto = f"Rodada {indice + 1}: {self.nome_equipe(equipe)}"
+                cor = (255, 224, 112) if equipe == 0 else (255, 178, 158)
+            pygame.draw.rect(self.tela, tuple(max(0, c - 25) for c in cor), (27, y, 164, 24), border_radius=6)
+            self.texto(texto, self.pequena, cor, centro=(109, y + 12))
+
+    def desenhar_indicadores_jogadores(self):
+        if self.fase != "jogar":
+            return
+        pulso = int(80 + 70 * (1 + math.sin(pygame.time.get_ticks() / 170)))
+        cor = (255, min(255, pulso), 92)
+        posicoes = [(550, 503), (255, 210), (550, 70), (845, 210)]
+        for jogador in range(self.total_jogadores):
+            if jogador == 1 and self.modo == 1:
+                centro = (550, 70)
+            else:
+                centro = posicoes[jogador]
+            nome = self.jogadores[jogador].nome.upper()
+            self.texto(nome, self.pequena, cor if jogador == self.turno else (204, 224, 210), centro=centro)
+            if jogador == self.turno:
+                pygame.draw.circle(self.tela, cor, (centro[0] - 52, centro[1]), 4)
+
+    def desenhar_distribuicao(self):
+        if self.fase != "distribuir":
+            return
+        base = pygame.Rect(502, 300, 96, 136)
+        deslocamento = int(math.sin(pygame.time.get_ticks() / 60) * 5)
+        for passo in range(3):
+            self.desenhar_carta(None, base.move((passo - 1) * 6 + deslocamento, (passo - 1) * 3), verso=True)
+        self.texto("Distribuindo...", self.fonte, (255, 231, 138), centro=(550, 456))
+
+    def desenhar_mesa(self):
+        self.botoes = {}
+        self.desenhar_fundo()
+        self.desenhar_placar()
+        self.texto("VIRA", self.pequena, centro=(62, 92))
+        self.desenhar_carta(self.vira, pygame.Rect(26, 105, 72, 103))
+        self.texto(f"Manilha: {self.manilha}", self.fonte, (255, 231, 138), centro=(904, 91))
+        self.texto("♣ > ♥ > ♠ > ♦", self.pequena, (225, 234, 222), centro=(904, 114))
+        self.desenhar_maos_ia()
+        self.desenhar_historico()
+        for jogador, item in enumerate(self.mesa):
+            if item:
+                duracao = max(80, int(300 / self.config["velocidade"]))
+                progresso = min(1, (pygame.time.get_ticks() - item["quando"]) / duracao)
+                inicio, fim = self.mao_origem(jogador), self.posicao_mesa(jogador)
+                fator = (1 - math.cos(progresso * math.pi)) / 2
+                x, y = int(inicio.x + (fim.x - inicio.x) * fator), int(inicio.y + (fim.y - inicio.y) * fator)
+                self.desenhar_carta(item["carta"], pygame.Rect(x, y, 96, 136), destaque=True)
+        self.human_rects = []
+        pode_jogar = self.fase == "jogar" and self.turno == 0
+        cartas_humanas = self.jogadores[0].mao[:self.cartas_visiveis(0)]
+        for i, carta in enumerate(cartas_humanas):
+            rect = self.retangulo_carta(i, len(cartas_humanas), 520)
+            if pode_jogar and rect.collidepoint(pygame.mouse.get_pos()):
+                rect = rect.move(0, -10)
+            self.human_rects.append(rect)
+            self.desenhar_carta(carta, rect, destaque=pode_jogar)
+        rodada = min(3, len(self.rodadas) + 1)
+        turno = self.jogadores[self.turno].nome if self.fase == "jogar" else "Aposta em andamento"
+        self.texto(f"Rodada {rodada} de 3  •  Turno: {turno}", self.fonte, centro=(550, 480))
+        self.texto(self.mensagem, self.fonte, (244, 247, 215), centro=(550, 675))
+        self.desenhar_indicadores_jogadores()
+        self.desenhar_distribuicao()
+        if self.fase == "jogar":
+            self.botao("truco", pygame.Rect(880, 590, 175, 50), self.rotulo_aposta(),
+                       self.turno == 0 and self.pode_propor_aposta(0),
+                       (177, 65, 53))
+        if self.fase == "aposta" and self.pendente["para"] == 0:
+            self.desenhar_popup_aposta()
+        if self.fase == "confirmar_saida":
+            self.desenhar_confirmacao_saida()
+
+    def desenhar_popup_aposta(self):
+        area = pygame.Rect(290, 205, 520, 236)
+        pygame.draw.rect(self.tela, (9, 49, 35), area, border_radius=18)
+        pygame.draw.rect(self.tela, (255, 219, 115), area, 2, border_radius=18)
+        pedido = self.pendente
+        self.texto(f"{self.nome_equipe(pedido['de'])} pediu {pedido['valor']}!", self.media, (255, 226, 122), centro=(550, 252))
+        self.texto("Qual é a sua resposta?", self.fonte, centro=(550, 286))
+        self.botao("aceitar", pygame.Rect(322, 342, 138, 52), "ACEITAR")
+        self.botao("correr", pygame.Rect(481, 342, 138, 52), "CORRER", cor=(156, 69, 55))
+        self.botao("aumentar", pygame.Rect(640, 342, 138, 52), "AUMENTAR", pedido["valor"] < 12, (93, 100, 188))
+
+    def desenhar_confirmacao_saida(self):
+        sombra = pygame.Surface((LARGURA, ALTURA), pygame.SRCALPHA)
+        sombra.fill((0, 0, 0, 150))
+        self.tela.blit(sombra, (0, 0))
+        area = pygame.Rect(335, 230, 430, 205)
+        pygame.draw.rect(self.tela, (9, 49, 35), area, border_radius=18)
+        pygame.draw.rect(self.tela, (255, 219, 115), area, 2, border_radius=18)
+        self.texto("Voltar ao menu?", self.media, (255, 226, 122), centro=(550, 275))
+        self.texto("A partida atual será abandonada.", self.fonte, centro=(550, 314))
+        self.botao("cancelar_saida", pygame.Rect(372, 355, 160, 52), "CANCELAR", cor=(54, 109, 157))
+        self.botao("confirmar_saida", pygame.Rect(568, 355, 160, 52), "VOLTAR", cor=(156, 69, 55))
+
+    def desenhar_menu(self):
+        self.desenhar_fundo()
+        self.texto("TRUCO", self.grande, (255, 224, 112), centro=(550, 145))
+        self.texto("PAULISTA", self.media, centro=(550, 190))
+        self.texto("Escolha o modo de jogo", self.fonte, (208, 232, 217), centro=(550, 235))
+        self.botoes = {}
+        self.botao("jogar_1v1", pygame.Rect(430, 265, 240, 52), "JOGAR 1v1")
+        self.botao("jogar_2v2", pygame.Rect(430, 326, 240, 52), "JOGAR 2v2", cor=(44, 123, 154))
+        self.botao("config", pygame.Rect(430, 387, 240, 52), "CONFIGURAÇÕES", cor=(92, 100, 188))
+        self.botao("estatisticas", pygame.Rect(430, 448, 240, 52), "ESTATÍSTICAS", cor=(54, 109, 157))
+        self.botao("regras", pygame.Rect(430, 509, 240, 52), "REGRAS", cor=(54, 109, 157))
+        self.botao("sair", pygame.Rect(430, 570, 240, 52), "SAIR", cor=(149, 67, 56))
+        self.texto("2v2: você e um parceiro IA contra duas IAs", self.pequena, centro=(550, 650))
+
+    def desenhar_configuracoes(self):
+        self.desenhar_fundo()
+        self.texto("CONFIGURAÇÕES", self.media, (255, 224, 112), centro=(550, 75))
+        self.botoes = {}
+        linhas = [
+            ("Volume", f"{int(self.config['volume'] * 100)}%", "volume"),
+            ("Velocidade", {0.65: "Lenta", 1.0: "Normal", 1.5: "Rápida"}[self.config["velocidade"]], "velocidade"),
+            ("Tela", "Cheia" if self.config["tela_cheia"] else "Janela", "tela"),
+            ("Dificuldade", self.config["dificuldade"], "dificuldade"),
+            ("Mesa", TEMAS[self.config["tema"]][2], "tema"),
+            ("Verso das cartas", ["Azul", "Vermelho", "Verde"][self.config["verso"]], "verso"),
+            ("Seu nome", self.config["nome"], "nome"),
+        ]
+        for indice, (titulo, valor, chave) in enumerate(linhas):
+            y = 120 + indice * 54
+            self.texto(titulo, self.fonte, pos=(260, y + 12))
+            if chave == "nome":
+                cor = (255, 231, 138) if self.editando_nome else (255, 224, 112)
+                texto = f"{valor}|" if self.editando_nome else valor
+                self.botao("editar_nome", pygame.Rect(490, y, 260, 46), texto, cor=(58, 91, 130))
+                continue
+            pygame.draw.rect(self.tela, (8, 43, 31), (490, y, 260, 46), border_radius=9)
+            self.texto(valor, self.fonte, (255, 224, 112), centro=(620, y + 23))
+            self.botao(f"menos_{chave}", pygame.Rect(440, y, 42, 46), "<", cor=(54, 109, 157))
+            self.botao(f"mais_{chave}", pygame.Rect(758, y, 42, 46), ">", cor=(54, 109, 157))
+        if self.editando_nome:
+            self.texto("Digite seu nome e pressione Enter para salvar.", self.pequena, (255, 231, 138), centro=(550, 510))
+        self.botao("voltar_config", pygame.Rect(445, 565, 210, 55), "VOLTAR")
+
+    def desenhar_estatisticas(self):
+        self.desenhar_fundo()
+        self.texto("ESTATÍSTICAS", self.media, (255, 224, 112), centro=(550, 105))
+        total = self.estatisticas["vitorias"] + self.estatisticas["derrotas"]
+        aproveitamento = 0 if not total else round(100 * self.estatisticas["vitorias"] / total)
+        dados = [("Vitórias", self.estatisticas["vitorias"]), ("Derrotas", self.estatisticas["derrotas"]),
+                 ("Aproveitamento", f"{aproveitamento}%"), ("Trucos aceitos", self.estatisticas["aceitos"]),
+                 ("Trucos corridos", self.estatisticas["corridos"])]
+        for indice, (rotulo, valor) in enumerate(dados):
+            y = 165 + indice * 62
+            pygame.draw.rect(self.tela, (8, 43, 31), (350, y, 400, 48), border_radius=10)
+            self.texto(rotulo, self.fonte, pos=(375, y + 12))
+            self.texto(valor, self.media, (255, 224, 112), centro=(690, y + 24))
+        self.botoes = {}
+        self.botao("voltar_estatisticas", pygame.Rect(445, 510, 210, 55), "VOLTAR")
+
+    def desenhar_regras(self):
+        self.desenhar_fundo()
+        self.texto("REGRAS DO TRUCO PAULISTA", self.media, (255, 224, 112), centro=(550, 90))
+        regras = [
+            "Cada jogador recebe 3 cartas. A dupla (ou jogador) que vencer 2 rodadas ganha a mão.",
+            "Ordem normal: 3, 2, A, K, J, Q, 7, 6, 5, 4. A carta seguinte à vira é a manilha.",
+            "Entre manilhas: paus (Zap) > copas > espadas > ouros.",
+            "A mão vale 1. Depois do Truco, apenas quem recebeu o último pedido pode aumentar.",
+            "Ao receber uma aposta, aceite, corra (cede o valor anterior) ou aumente para o próximo valor.",
+            "Em empate, a vantagem é de quem venceu a primeira rodada; sem vencedor, é de quem é mão.",
+            "Mão de onze: vale 3 sem aumentos. Mão de ferro (11 a 11): também não permite aumentos.",
+        ]
+        for i, linha in enumerate(regras):
+            y = 160 + i * 55
+            pygame.draw.circle(self.tela, (255, 224, 112), (110, y + 9), 4)
+            self.texto(linha, self.pequena, pos=(128, y))
+        self.botoes = {}
+        self.botao("voltar", pygame.Rect(445, 550, 210, 55), "VOLTAR")
+
+    def desenhar_vitoria(self):
+        self.desenhar_fundo()
+        ganhou = self.vencedor_final == 0
+        titulo = "VOCÊ VENCEU!" if ganhou else "A DUPLA IA VENCEU"
+        self.texto(titulo, self.grande, (255, 224, 112) if ganhou else (255, 170, 150), centro=(550, 255))
+        self.texto(f"Placar final: {self.nome_equipe(0)} {self.pontos[0]} × {self.pontos[1]} {self.nome_equipe(1)}", self.media, centro=(550, 315))
+        self.botoes = {}
+        self.botao("novamente", pygame.Rect(410, 390, 280, 60), "JOGAR NOVAMENTE")
+        self.botao("menu", pygame.Rect(410, 470, 280, 60), "MENU", cor=(54, 109, 157))
+
+    # ---------- Entrada ----------
+
+    def ajustar_configuracao(self, chave, direcao):
+        if chave == "volume":
+            self.config["volume"] = round(max(0, min(1, self.config["volume"] + .1 * direcao)), 1)
+        elif chave == "velocidade":
+            opcoes = [.65, 1.0, 1.5]
+            indice = (opcoes.index(self.config["velocidade"]) + direcao) % len(opcoes)
+            self.config["velocidade"] = opcoes[indice]
+        elif chave == "tela":
+            self.config["tela_cheia"] = not self.config["tela_cheia"]
+            flags = pygame.FULLSCREEN if self.config["tela_cheia"] else 0
+            self.tela = pygame.display.set_mode((LARGURA, ALTURA), flags)
+        elif chave == "dificuldade":
+            opcoes = ["Fácil", "Normal", "Difícil"]
+            indice = (opcoes.index(self.config[chave]) + direcao) % len(opcoes)
+            self.config[chave] = opcoes[indice]
+        elif chave in ("tema", "verso"):
+            limite = len(TEMAS) if chave == "tema" else 3
+            self.config[chave] = (self.config[chave] + direcao) % limite
+
+    def tratar_tecla(self, evento):
+        if self.estado != "config" or not self.editando_nome:
+            return
+        if evento.key == pygame.K_RETURN:
+            self.config["nome"] = self.config["nome"].strip() or "Você"
+            self.editando_nome = False
+        elif evento.key == pygame.K_ESCAPE:
+            self.config["nome"] = self.nome_antes_edicao
+            self.editando_nome = False
+        elif evento.key == pygame.K_BACKSPACE:
+            self.config["nome"] = self.config["nome"][:-1]
+        elif evento.unicode.isprintable() and len(self.config["nome"]) < 14:
+            self.config["nome"] += evento.unicode
+
+    def clique(self, pos):
+        vazio = pygame.Rect(0, 0, 0, 0)
+        if self.estado == "menu":
+            if self.botoes.get("jogar_1v1", vazio).collidepoint(pos): self.iniciar_partida(1)
+            elif self.botoes.get("jogar_2v2", vazio).collidepoint(pos): self.iniciar_partida(2)
+            elif self.botoes.get("config", vazio).collidepoint(pos): self.estado = "config"
+            elif self.botoes.get("estatisticas", vazio).collidepoint(pos): self.estado = "estatisticas"
+            elif self.botoes.get("regras", vazio).collidepoint(pos): self.estado = "regras"
+            elif self.botoes.get("sair", vazio).collidepoint(pos): pygame.quit(); sys.exit()
+            return
+        if self.estado == "config":
+            if self.botoes.get("editar_nome", vazio).collidepoint(pos):
+                self.nome_antes_edicao = self.config["nome"]
+                self.editando_nome = True
+                if self.config["nome"] == "Você":
+                    self.config["nome"] = ""
+            elif self.botoes.get("voltar_config", vazio).collidepoint(pos):
+                self.editando_nome = False
+                self.estado = "menu"
+            else:
+                self.editando_nome = False
+                for chave in ("volume", "velocidade", "tela", "dificuldade", "tema", "verso"):
+                    if self.botoes.get(f"menos_{chave}", vazio).collidepoint(pos): self.ajustar_configuracao(chave, -1)
+                    if self.botoes.get(f"mais_{chave}", vazio).collidepoint(pos): self.ajustar_configuracao(chave, 1)
+            return
+        if self.estado == "estatisticas":
+            if self.botoes.get("voltar_estatisticas", vazio).collidepoint(pos): self.estado = "menu"
+            return
+        if self.estado == "regras":
+            if self.botoes.get("voltar", vazio).collidepoint(pos): self.estado = "menu"
+            return
+        if self.estado == "vitoria":
+            if self.botoes.get("novamente", vazio).collidepoint(pos): self.iniciar_partida(self.modo)
+            elif self.botoes.get("menu", vazio).collidepoint(pos): self.estado = "menu"
+            return
+        if self.fase == "confirmar_saida":
+            if self.botoes.get("cancelar_saida", vazio).collidepoint(pos):
+                self.fase = self.fase_antes_saida
+            elif self.botoes.get("confirmar_saida", vazio).collidepoint(pos):
+                self.estado = "menu"
+            return
+        if self.botoes.get("som", vazio).collidepoint(pos):
+            self.config["volume"] = 0 if self.config["volume"] else .65
+            return
+        if self.botoes.get("voltar_partida", vazio).collidepoint(pos):
+            self.fase_antes_saida = self.fase
+            self.fase = "confirmar_saida"
+            return
+        if self.fase == "aposta" and self.pendente["para"] == 0:
+            for resposta in ("aceitar", "correr", "aumentar"):
+                if self.botoes.get(resposta, vazio).collidepoint(pos):
+                    if resposta != "aumentar" or self.pendente["valor"] < 12: self.responder_aposta(resposta)
+                    return
+        if self.fase == "jogar" and self.turno == 0:
+            if self.botoes.get("truco", vazio).collidepoint(pos): self.propor_aposta(0); return
+            for indice, rect in enumerate(self.human_rects):
+                if rect.collidepoint(pos): self.jogar_carta(0, indice); return
+
+    def executar(self):
+        while True:
+            for evento in pygame.event.get():
+                if evento.type == pygame.QUIT: pygame.quit(); return
+                if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1: self.clique(evento.pos)
+                if evento.type == pygame.KEYDOWN: self.tratar_tecla(evento)
+            self.atualizar()
+            if self.estado == "menu": self.desenhar_menu()
+            elif self.estado == "config": self.desenhar_configuracoes()
+            elif self.estado == "estatisticas": self.desenhar_estatisticas()
+            elif self.estado == "regras": self.desenhar_regras()
+            elif self.estado == "jogo": self.desenhar_mesa()
+            else: self.desenhar_vitoria()
+            pygame.display.flip()
+            self.relogio.tick(FPS)
+
+
+if __name__ == "__main__":
+    Jogo().executar()

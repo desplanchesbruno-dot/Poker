@@ -1,0 +1,1009 @@
+from __future__ import annotations
+
+import sqlite3
+import tkinter as tk
+from contextlib import contextmanager
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+import customtkinter as ctk
+
+
+# 1. BANCO DE DADOS
+# O Path cria o caminho ".../estoque.db" na mesma pasta deste arquivo
+DATABASE_PATH = Path(__file__).with_name("estoque.db")
+
+
+@contextmanager
+def abrir_conexao():
+    """Abre a conexão com o banco e a fecha automaticamente no fim do bloco."""
+    conexao = sqlite3.connect(DATABASE_PATH)
+    conexao.row_factory = sqlite3.Row  # permite acessar colunas pelo nome
+    conexao.execute("PRAGMA foreign_keys = ON")
+
+    try:
+        yield conexao
+        conexao.commit()  # salva as alterações feitas no banco
+    except Exception:
+        conexao.rollback()  # desfaz alterações caso ocorra um erro
+        raise
+    finally:
+        conexao.close()
+
+
+def criar_banco_de_dados():
+    """Cria as tabelas e cadastra exemplos somente na primeira execução."""
+    with abrir_conexao() as conexao:
+        conexao.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS products (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL COLLATE NOCASE,
+                category TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity >= 0),
+                minimum_quantity INTEGER NOT NULL DEFAULT 0 CHECK(minimum_quantity >= 0),
+                cost_price REAL NOT NULL DEFAULT 0 CHECK(cost_price >= 0),
+                sale_price REAL NOT NULL DEFAULT 0 CHECK(sale_price >= 0),
+                supplier TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS movements (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                movement_type TEXT NOT NULL CHECK(movement_type IN ('Entrada', 'Saída')),
+                quantity INTEGER NOT NULL CHECK(quantity > 0),
+                movement_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY(product_id) REFERENCES products(id) ON DELETE CASCADE
+            );
+            """
+        )
+
+        quantidade_de_produtos = conexao.execute(
+            "SELECT COUNT(*) FROM products"
+        ).fetchone()[0]
+
+        # os dados de exemplo são incluídos apenas quando a tabela está vazia
+        if quantidade_de_produtos == 0:
+            produtos_de_exemplo = [
+                (
+                    "Notebook Pro 14",
+                    "Informática",
+                    8,
+                    3,
+                    3200,
+                    4199.90,
+                    "Tech Distribuidora",
+                ),
+                (
+                    "Mouse Sem Fio",
+                    "Periféricos",
+                    2,
+                    5,
+                    45,
+                    79.90,
+                    "Tech Distribuidora",
+                ),
+                (
+                    "Teclado Mecânico",
+                    "Periféricos",
+                    0,
+                    3,
+                    180,
+                    299.90,
+                    "Key Imports",
+                ),
+                (
+                    "Cabo HDMI 2m",
+                    "Acessórios",
+                    25,
+                    10,
+                    16.50,
+                    34.90,
+                    "Conecta Brasil",
+                ),
+            ]
+            conexao.executemany(
+                """
+                INSERT INTO products (
+                    name, category, quantity, minimum_quantity,
+                    cost_price, sale_price, supplier
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                produtos_de_exemplo,
+            )
+
+
+# =============================================================================
+# 2. FUNÇÕES DE PRODUTOS E MOVIMENTAÇÕES
+# =============================================================================
+def validar_dados_do_produto(dados: dict) -> dict:
+    """Converte os campos para os tipos corretos e valida os dados recebidos."""
+    try:
+        dados_tratados = {
+            "name": dados["name"].strip(),
+            "category": dados["category"].strip(),
+            "quantity": int(dados["quantity"]),
+            "minimum_quantity": int(dados["minimum_quantity"]),
+            "cost_price": float(dados["cost_price"]),
+            "sale_price": float(dados["sale_price"]),
+            "supplier": dados["supplier"].strip(),
+        }
+    except (ValueError, TypeError) as erro:
+        raise ValueError("Preencha quantidades e preços com números válidos.") from erro
+
+    if not dados_tratados["name"] or not dados_tratados["category"]:
+        raise ValueError("Nome e categoria são obrigatórios.")
+
+    campos_numericos = (
+        "quantity",
+        "minimum_quantity",
+        "cost_price",
+        "sale_price",
+    )
+    if any(dados_tratados[campo] < 0 for campo in campos_numericos):
+        raise ValueError("Quantidades e preços não podem ser negativos.")
+
+    return dados_tratados
+
+
+def cadastrar_produto(dados: dict):
+    """Insere um novo produto na tabela products."""
+    with abrir_conexao() as conexao:
+        conexao.execute(
+            """
+            INSERT INTO products (
+                name, category, quantity, minimum_quantity,
+                cost_price, sale_price, supplier
+            ) VALUES (
+                :name, :category, :quantity, :minimum_quantity,
+                :cost_price, :sale_price, :supplier
+            )
+            """,
+            validar_dados_do_produto(dados),
+        )
+
+
+def atualizar_produto(id_produto: int, dados: dict):
+    """Atualiza todos os campos de um produto já cadastrado."""
+    dados_tratados = validar_dados_do_produto(dados)
+    dados_tratados["id"] = id_produto
+
+    with abrir_conexao() as conexao:
+        conexao.execute(
+            """
+            UPDATE products
+            SET name = :name,
+                category = :category,
+                quantity = :quantity,
+                minimum_quantity = :minimum_quantity,
+                cost_price = :cost_price,
+                sale_price = :sale_price,
+                supplier = :supplier
+            WHERE id = :id
+            """,
+            dados_tratados,
+        )
+
+
+def excluir_produto(id_produto: int):
+    """Remove um produto; o SQLite também remove seu histórico relacionado."""
+    with abrir_conexao() as conexao:
+        conexao.execute("DELETE FROM products WHERE id = ?", (id_produto,))
+
+
+def buscar_produto_por_id(id_produto: int):
+    """Retorna um produto específico, ou None se ele não existir."""
+    with abrir_conexao() as conexao:
+        return conexao.execute(
+            "SELECT * FROM products WHERE id = ?", (id_produto,)
+        ).fetchone()
+
+
+def listar_produtos(busca="", categoria="Todas", somente_estoque_baixo=False):
+    """Busca produtos aplicando, quando necessário, os filtros da tela."""
+    consulta = "SELECT * FROM products WHERE 1 = 1"
+    parametros = []
+
+    if busca.strip():
+        consulta += " AND name LIKE ?"
+        parametros.append(f"%{busca.strip()}%")
+
+    if categoria != "Todas":
+        consulta += " AND category = ?"
+        parametros.append(categoria)
+
+    if somente_estoque_baixo:
+        consulta += " AND quantity <= minimum_quantity"
+
+    consulta += " ORDER BY name COLLATE NOCASE"
+    with abrir_conexao() as conexao:
+        return conexao.execute(consulta, parametros).fetchall()
+
+
+def listar_categorias():
+    """Retorna apenas uma vez cada categoria cadastrada."""
+    with abrir_conexao() as conexao:
+        resultado = conexao.execute(
+            "SELECT DISTINCT category FROM products ORDER BY category COLLATE NOCASE"
+        ).fetchall()
+    return [linha[0] for linha in resultado]
+
+
+def obter_estatisticas():
+    """Calcula os quatro indicadores apresentados no Dashboard."""
+    with abrir_conexao() as conexao:
+        return conexao.execute(
+            """
+            SELECT
+                COUNT(*) AS total_products,
+                COALESCE(SUM(quantity), 0) AS total_items,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN quantity > 0 AND quantity <= minimum_quantity
+                            THEN 1 ELSE 0
+                        END
+                    ),
+                    0
+                ) AS low_stock,
+                COALESCE(SUM(CASE WHEN quantity = 0 THEN 1 ELSE 0 END), 0)
+                    AS out_of_stock
+            FROM products
+            """
+        ).fetchone()
+
+
+def registrar_movimentacao(id_produto: int, tipo: str, quantidade_informada: str):
+    """Registra uma entrada/saída e atualiza a quantidade do produto."""
+    try:
+        quantidade = int(quantidade_informada)
+    except ValueError as erro:
+        raise ValueError("Informe uma quantidade inteira válida.") from erro
+
+    if quantidade <= 0:
+        raise ValueError("A quantidade precisa ser maior que zero.")
+
+    with abrir_conexao() as conexao:
+        produto = conexao.execute(
+            "SELECT quantity FROM products WHERE id = ?", (id_produto,)
+        ).fetchone()
+
+        if not produto:
+            raise ValueError("Produto não encontrado.")
+
+        if tipo == "Saída" and quantidade > produto["quantity"]:
+            raise ValueError("A saída não pode ser maior que o estoque disponível.")
+
+        operador = "+" if tipo == "Entrada" else "-"
+        conexao.execute(
+            f"UPDATE products SET quantity = quantity {operador} ? WHERE id = ?",
+            (quantidade, id_produto),
+        )
+        conexao.execute(
+            """
+            INSERT INTO movements (product_id, movement_type, quantity)
+            VALUES (?, ?, ?)
+            """,
+            (id_produto, tipo, quantidade),
+        )
+
+
+def listar_historico_de_movimentacoes():
+    """Retorna o histórico começando sempre pela movimentação mais recente."""
+    with abrir_conexao() as conexao:
+        return conexao.execute(
+            """
+            SELECT
+                m.id,
+                p.name AS product_name,
+                m.movement_type,
+                m.quantity,
+                datetime(m.movement_date, 'localtime') AS movement_date
+            FROM movements AS m
+            JOIN products AS p ON p.id = m.product_id
+            ORDER BY m.movement_date DESC, m.id DESC
+            """
+        ).fetchall()
+
+
+# =============================================================================
+# 3. CONFIGURAÇÕES VISUAIS
+# =============================================================================
+ctk.set_appearance_mode("light")
+ctk.set_default_color_theme("blue")
+
+CORES = {
+    "sidebar": "#16263D",
+    "primary": "#2563EB",
+    "page": "#F4F7FB",
+    "text": "#172033",
+    "muted": "#667085",
+    "success": "#16A34A",
+    "warning": "#D97706",
+    "danger": "#DC2626",
+}
+
+
+# =============================================================================
+# 4. JANELA PRINCIPAL E TELAS
+# =============================================================================
+class AplicacaoEstoque(ctk.CTk):
+    """Janela principal. Cada método show_... monta uma tela do sistema."""
+
+    def __init__(self):
+        super().__init__()
+        self.title("Controle de Estoque")
+        self.geometry("1220x720")
+        self.minsize(1020, 620)
+        self.configure(fg_color=CORES["page"])
+
+        self.configurar_estilo_da_tabela()
+        self.criar_menu_lateral()
+        self.mostrar_dashboard()
+
+    # -------------------------------------------------------------------------
+    # Componentes reutilizáveis da interface
+    # -------------------------------------------------------------------------
+    def configurar_estilo_da_tabela(self):
+        """Define cores, fonte e tamanho das tabelas ttk.Treeview."""
+        estilo = ttk.Style(self)
+        estilo.theme_use("clam")
+        estilo.configure(
+            "Stock.Treeview",
+            background="white",
+            foreground=CORES["text"],
+            fieldbackground="white",
+            rowheight=34,
+            borderwidth=0,
+            font=("Segoe UI", 10),
+        )
+        estilo.configure(
+            "Stock.Treeview.Heading",
+            background="#EAF0F8",
+            foreground="#344054",
+            font=("Segoe UI Semibold", 10),
+            relief="flat",
+            padding=(10, 9),
+        )
+        estilo.map("Stock.Treeview", background=[("selected", "#DCE8FF")])
+
+    def criar_menu_lateral(self):
+        """Cria o menu fixo à esquerda e a área que recebe as telas."""
+        menu_lateral = ctk.CTkFrame(
+            self,
+            width=225,
+            corner_radius=0,
+            fg_color=CORES["sidebar"],
+        )
+        menu_lateral.grid(row=0, column=0, sticky="nsew")
+        menu_lateral.grid_propagate(False)
+
+        self.area_conteudo = ctk.CTkFrame(
+            self,
+            corner_radius=0,
+            fg_color=CORES["page"],
+        )
+        self.area_conteudo.grid(row=0, column=1, sticky="nsew")
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkLabel(
+            menu_lateral,
+            text="ESTOQUE",
+            font=("Segoe UI", 24, "bold"),
+            text_color="white",
+        ).pack(anchor="w", padx=25, pady=(32, 0))
+        ctk.CTkLabel(
+            menu_lateral,
+            text="Gestão simples e eficiente",
+            font=("Segoe UI", 11),
+            text_color="#B6C3D4",
+        ).pack(anchor="w", padx=25, pady=(0, 34))
+
+        itens_do_menu = [
+            ("Dashboard", self.mostrar_dashboard),
+            ("Produtos", self.mostrar_produtos),
+            ("Entrada de Estoque", lambda: self.mostrar_movimentacao("Entrada")),
+            ("Saída de Estoque", lambda: self.mostrar_movimentacao("Saída")),
+            ("Histórico", self.mostrar_historico),
+        ]
+        for texto, comando in itens_do_menu:
+            ctk.CTkButton(
+                menu_lateral,
+                text=texto,
+                command=comando,
+                anchor="w",
+                height=43,
+                corner_radius=8,
+                fg_color="transparent",
+                hover_color="#293D59",
+                font=("Segoe UI", 13),
+                text_color="#E7EDF5",
+            ).pack(fill="x", padx=14, pady=3)
+
+        ctk.CTkButton(
+            menu_lateral,
+            text="Sair",
+            command=self.destroy,
+            anchor="w",
+            height=42,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color="#7F1D1D",
+            font=("Segoe UI", 13),
+            text_color="#F8C9C9",
+        ).pack(side="bottom", fill="x", padx=14, pady=24)
+
+    def iniciar_pagina(self, titulo, subtitulo):
+        """Limpa a tela atual e adiciona o título comum a todas as páginas."""
+        for componente in self.area_conteudo.winfo_children():
+            componente.destroy()
+
+        cabecalho = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        cabecalho.pack(fill="x", padx=34, pady=(28, 18))
+        ctk.CTkLabel(
+            cabecalho,
+            text=titulo,
+            font=("Segoe UI", 27, "bold"),
+            text_color=CORES["text"],
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            cabecalho,
+            text=subtitulo,
+            font=("Segoe UI", 12),
+            text_color=CORES["muted"],
+        ).pack(anchor="w", pady=(2, 0))
+
+    def criar_card(self, pai, titulo, valor, cor):
+        """Cria um card numérico usado no Dashboard."""
+        card = ctk.CTkFrame(
+            pai,
+            fg_color="white",
+            corner_radius=13,
+            border_width=1,
+            border_color="#E5EAF1",
+        )
+        ctk.CTkFrame(card, width=5, height=55, fg_color=cor, corner_radius=4).pack(
+            side="left", padx=(16, 12), pady=18
+        )
+        textos = ctk.CTkFrame(card, fg_color="transparent")
+        textos.pack(side="left", fill="both", expand=True, pady=15)
+        ctk.CTkLabel(
+            textos,
+            text=titulo,
+            font=("Segoe UI", 11),
+            text_color=CORES["muted"],
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            textos,
+            text=valor,
+            font=("Segoe UI", 24, "bold"),
+            text_color=CORES["text"],
+        ).pack(anchor="w")
+        return card
+
+    def criar_tabela(self, pai, colunas, larguras):
+        """Cria uma tabela com barra de rolagem e devolve o quadro e a tabela."""
+        quadro_externo = ctk.CTkFrame(
+            pai,
+            fg_color="white",
+            corner_radius=12,
+            border_width=1,
+            border_color="#E5EAF1",
+        )
+        tabela = ttk.Treeview(
+            quadro_externo,
+            columns=colunas,
+            show="headings",
+            style="Stock.Treeview",
+        )
+
+        colunas_centralizadas = {"ID", "Estoque", "Mínimo", "Quantidade", "Tipo"}
+        for coluna, largura in zip(colunas, larguras):
+            tabela.heading(coluna, text=coluna)
+            alinhamento = "center" if coluna in colunas_centralizadas else "w"
+            tabela.column(coluna, width=largura, anchor=alinhamento)
+
+        barra_rolagem = ttk.Scrollbar(
+            quadro_externo,
+            orient="vertical",
+            command=tabela.yview,
+        )
+        tabela.configure(yscrollcommand=barra_rolagem.set)
+        tabela.pack(side="left", fill="both", expand=True, padx=(1, 0), pady=1)
+        barra_rolagem.pack(side="right", fill="y", pady=4)
+
+        # Tags são usadas para destacar estoque baixo e estoque zerado.
+        tabela.tag_configure("low", background="#FFF7E7", foreground="#9A5A00")
+        tabela.tag_configure("out", background="#FFF0F0", foreground="#B42318")
+        return quadro_externo, tabela
+
+    # -------------------------------------------------------------------------
+    # Dashboard
+    # -------------------------------------------------------------------------
+    def mostrar_dashboard(self):
+        self.iniciar_pagina("Dashboard", "Visão geral do seu estoque")
+        estatisticas = obter_estatisticas()
+
+        area_dos_cards = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        area_dos_cards.pack(fill="x", padx=34)
+
+        informacoes_dos_cards = [
+            ("Produtos cadastrados", estatisticas["total_products"], CORES["primary"]),
+            ("Itens em estoque", estatisticas["total_items"], CORES["success"]),
+            ("Estoque baixo", estatisticas["low_stock"], CORES["warning"]),
+            ("Sem estoque", estatisticas["out_of_stock"], CORES["danger"]),
+        ]
+        for indice, (titulo, valor, cor) in enumerate(informacoes_dos_cards):
+            area_dos_cards.grid_columnconfigure(indice, weight=1)
+            self.criar_card(area_dos_cards, titulo, str(valor), cor).grid(
+                row=0,
+                column=indice,
+                padx=6,
+                sticky="ew",
+            )
+
+        area_da_tabela = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        area_da_tabela.pack(fill="both", expand=True, padx=34, pady=(27, 32))
+        ctk.CTkLabel(
+            area_da_tabela,
+            text="Produtos que precisam de atenção",
+            font=("Segoe UI", 16, "bold"),
+            text_color=CORES["text"],
+        ).pack(anchor="w", pady=(0, 10))
+
+        quadro, tabela = self.criar_tabela(
+            area_da_tabela,
+            ("ID", "Produto", "Categoria", "Estoque", "Mínimo", "Status"),
+            (60, 280, 180, 100, 100, 180),
+        )
+        quadro.pack(fill="both", expand=True)
+
+        for produto in listar_produtos(somente_estoque_baixo=True):
+            esta_sem_estoque = produto["quantity"] == 0
+            status = "Sem estoque" if esta_sem_estoque else "Estoque baixo"
+            tag = "out" if esta_sem_estoque else "low"
+            tabela.insert(
+                "",
+                "end",
+                values=(
+                    produto["id"],
+                    produto["name"],
+                    produto["category"],
+                    produto["quantity"],
+                    produto["minimum_quantity"],
+                    status,
+                ),
+                tags=(tag,),
+            )
+
+    # -------------------------------------------------------------------------
+    # Tela de produtos
+    # -------------------------------------------------------------------------
+    def mostrar_produtos(self):
+        self.iniciar_pagina(
+            "Produtos",
+            "Cadastre, encontre e administre os itens do estoque",
+        )
+
+        controles = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        controles.pack(fill="x", padx=34, pady=(0, 14))
+
+        self.texto_busca = tk.StringVar()
+        self.texto_busca.trace_add("write", lambda *_: self.atualizar_tabela_produtos())
+        ctk.CTkEntry(
+            controles,
+            textvariable=self.texto_busca,
+            placeholder_text="Pesquisar por nome...",
+            width=260,
+            height=38,
+        ).pack(side="left")
+
+        self.filtro_categoria = ctk.CTkComboBox(
+            controles,
+            values=["Todas"] + listar_categorias(),
+            width=160,
+            height=38,
+            command=lambda _: self.atualizar_tabela_produtos(),
+        )
+        self.filtro_categoria.set("Todas")
+        self.filtro_categoria.pack(side="left", padx=10)
+
+        self.filtro_estoque_baixo = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            controles,
+            text="Somente estoque baixo",
+            variable=self.filtro_estoque_baixo,
+            command=self.atualizar_tabela_produtos,
+            font=("Segoe UI", 12),
+        ).pack(side="left", padx=4)
+
+        ctk.CTkButton(
+            controles,
+            text="+ Novo produto",
+            command=self.abrir_formulario_produto,
+            fg_color=CORES["primary"],
+            height=38,
+        ).pack(side="right")
+
+        area_da_tabela = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        area_da_tabela.pack(fill="both", expand=True, padx=34, pady=(0, 12))
+        quadro, self.tabela_produtos = self.criar_tabela(
+            area_da_tabela,
+            (
+                "ID",
+                "Produto",
+                "Categoria",
+                "Estoque",
+                "Mínimo",
+                "Custo",
+                "Venda",
+                "Fornecedor",
+            ),
+            (55, 205, 125, 80, 80, 105, 105, 180),
+        )
+        quadro.pack(fill="both", expand=True)
+        self.tabela_produtos.bind(
+            "<Double-1>", lambda _: self.editar_produto_selecionado()
+        )
+
+        acoes = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        acoes.pack(fill="x", padx=34, pady=(0, 28))
+        ctk.CTkLabel(
+            acoes,
+            text="Dica: dê duplo clique em uma linha para editar.",
+            text_color=CORES["muted"],
+            font=("Segoe UI", 11),
+        ).pack(side="left")
+        ctk.CTkButton(
+            acoes,
+            text="Excluir selecionado",
+            command=self.excluir_produto_selecionado,
+            fg_color=CORES["danger"],
+            hover_color="#B91C1C",
+            width=155,
+        ).pack(side="right")
+        ctk.CTkButton(
+            acoes,
+            text="Editar selecionado",
+            command=self.editar_produto_selecionado,
+            fg_color="#475467",
+            hover_color="#344054",
+            width=150,
+        ).pack(side="right", padx=10)
+
+        self.atualizar_tabela_produtos()
+
+    def atualizar_tabela_produtos(self):
+        """Consulta o banco novamente e preenche a tabela da tela Produtos."""
+        if not hasattr(self, "tabela_produtos") or not self.tabela_produtos.winfo_exists():
+            return
+
+        # Apaga apenas as linhas; a estrutura da tabela continua criada.
+        self.tabela_produtos.delete(*self.tabela_produtos.get_children())
+
+        produtos = listar_produtos(
+            self.texto_busca.get(),
+            self.filtro_categoria.get(),
+            self.filtro_estoque_baixo.get(),
+        )
+        for produto in produtos:
+            if produto["quantity"] == 0:
+                tag = "out"
+            elif produto["quantity"] <= produto["minimum_quantity"]:
+                tag = "low"
+            else:
+                tag = ""
+
+            self.tabela_produtos.insert(
+                "",
+                "end",
+                values=(
+                    produto["id"],
+                    produto["name"],
+                    produto["category"],
+                    produto["quantity"],
+                    produto["minimum_quantity"],
+                    f"R$ {produto['cost_price']:.2f}",
+                    f"R$ {produto['sale_price']:.2f}",
+                    produto["supplier"],
+                ),
+                tags=(tag,) if tag else (),
+            )
+
+    def obter_id_selecionado(self):
+        """Retorna o ID da linha selecionada na tabela Produtos."""
+        selecao = self.tabela_produtos.selection()
+        if not selecao:
+            messagebox.showwarning(
+                "Seleção necessária",
+                "Selecione um produto na tabela.",
+                parent=self,
+            )
+            return None
+
+        valores_da_linha = self.tabela_produtos.item(selecao[0], "values")
+        return int(valores_da_linha[0])
+
+    def editar_produto_selecionado(self):
+        id_produto = self.obter_id_selecionado()
+        if id_produto is not None:
+            produto = buscar_produto_por_id(id_produto)
+            self.abrir_formulario_produto(produto)
+
+    def excluir_produto_selecionado(self):
+        id_produto = self.obter_id_selecionado()
+        if id_produto is None:
+            return
+
+        produto = buscar_produto_por_id(id_produto)
+        confirmou = messagebox.askyesno(
+            "Confirmar exclusão",
+            f"Excluir '{produto['name']}'?\nO histórico dele também será removido.",
+            parent=self,
+        )
+        if confirmou:
+            excluir_produto(id_produto)
+            self.atualizar_tabela_produtos()
+            messagebox.showinfo(
+                "Produto excluído",
+                "Produto excluído com sucesso.",
+                parent=self,
+            )
+
+    def abrir_formulario_produto(self, produto=None):
+        """Abre a mesma janela para cadastrar ou editar, conforme o produto recebido."""
+        esta_editando = produto is not None
+
+        janela = ctk.CTkToplevel(self)
+        janela.title("Editar produto" if esta_editando else "Novo produto")
+        janela.geometry("580x590")
+        janela.resizable(False, False)
+        janela.transient(self)
+        janela.grab_set()  # Impede clicar na janela principal até fechar esta.
+        janela.configure(fg_color=CORES["page"])
+
+        ctk.CTkLabel(
+            janela,
+            text="Editar produto" if esta_editando else "Cadastrar produto",
+            font=("Segoe UI", 22, "bold"),
+            text_color=CORES["text"],
+        ).pack(anchor="w", padx=30, pady=(25, 18))
+
+        formulario = ctk.CTkFrame(janela, fg_color="transparent")
+        formulario.pack(fill="both", expand=True, padx=30)
+        formulario.grid_columnconfigure((0, 1), weight=1)
+
+        # Cada tupla indica: texto, chave no banco, linha, coluna e colunas ocupadas.
+        campos = [
+            ("Nome do produto", "name", 0, 0, 2),
+            ("Categoria", "category", 1, 0, 2),
+            ("Quantidade em estoque", "quantity", 2, 0, 1),
+            ("Quantidade mínima", "minimum_quantity", 2, 1, 1),
+            ("Preço de custo", "cost_price", 3, 0, 1),
+            ("Preço de venda", "sale_price", 3, 1, 1),
+            ("Fornecedor", "supplier", 4, 0, 2),
+        ]
+        entradas = {}
+
+        for texto, chave, linha, coluna, colunas_ocupadas in campos:
+            ctk.CTkLabel(
+                formulario,
+                text=texto,
+                text_color="#344054",
+                font=("Segoe UI", 12),
+            ).grid(
+                row=linha * 2,
+                column=coluna,
+                columnspan=colunas_ocupadas,
+                sticky="w",
+                padx=(0, 10),
+                pady=(0 if linha == 0 else 10, 4),
+            )
+
+            if chave == "category":
+                entrada = ctk.CTkComboBox(
+                    formulario,
+                    values=listar_categorias() or ["Geral"],
+                    height=37,
+                )
+            else:
+                entrada = ctk.CTkEntry(formulario, height=37)
+
+            entrada.grid(
+                row=linha * 2 + 1,
+                column=coluna,
+                columnspan=colunas_ocupadas,
+                sticky="ew",
+                padx=(0, 10),
+            )
+
+            campos_numericos = {
+                "quantity",
+                "minimum_quantity",
+                "cost_price",
+                "sale_price",
+            }
+            valor = produto[chave] if esta_editando else ("0" if chave in campos_numericos else "")
+            if chave == "category":
+                entrada.set(str(valor))
+            else:
+                entrada.insert(0, str(valor))
+            entradas[chave] = entrada
+
+        def salvar_produto():
+            """Lê os campos da janela e chama cadastrar ou atualizar."""
+            try:
+                # Aceita vírgula ou ponto nos dois campos de preço.
+                dados = {}
+                for chave, entrada in entradas.items():
+                    valor = entrada.get()
+                    dados[chave] = valor.replace(",", ".") if chave in {
+                        "cost_price",
+                        "sale_price",
+                    } else valor
+
+                if esta_editando:
+                    atualizar_produto(produto["id"], dados)
+                    mensagem = "Produto atualizado com sucesso."
+                else:
+                    cadastrar_produto(dados)
+                    mensagem = "Produto cadastrado com sucesso."
+
+                janela.destroy()
+                self.mostrar_produtos()
+                messagebox.showinfo("Sucesso", mensagem, parent=self)
+            except ValueError as erro:
+                messagebox.showerror("Dados inválidos", str(erro), parent=janela)
+
+        ctk.CTkButton(
+            janela,
+            text="Salvar produto",
+            command=salvar_produto,
+            height=42,
+            fg_color=CORES["primary"],
+        ).pack(fill="x", padx=30, pady=(16, 26))
+
+    # -------------------------------------------------------------------------
+    # Telas de entrada e saída
+    # -------------------------------------------------------------------------
+    def mostrar_movimentacao(self, tipo):
+        """Monta a tela usada tanto para Entrada quanto para Saída."""
+        titulo = "Entrada de Estoque" if tipo == "Entrada" else "Saída de Estoque"
+        self.iniciar_pagina(
+            titulo,
+            "Registre uma movimentação e atualize o saldo automaticamente",
+        )
+
+        painel = ctk.CTkFrame(
+            self.area_conteudo,
+            fg_color="white",
+            corner_radius=14,
+            border_width=1,
+            border_color="#E5EAF1",
+        )
+        painel.pack(fill="x", padx=34, pady=8)
+
+        ctk.CTkLabel(
+            painel,
+            text=f"Nova {tipo.lower()}",
+            font=("Segoe UI", 19, "bold"),
+            text_color=CORES["text"],
+        ).pack(anchor="w", padx=28, pady=(25, 5))
+        ctk.CTkLabel(
+            painel,
+            text="Selecione o produto e informe a quantidade.",
+            font=("Segoe UI", 12),
+            text_color=CORES["muted"],
+        ).pack(anchor="w", padx=28, pady=(0, 20))
+
+        ctk.CTkLabel(
+            painel,
+            text="Produto",
+            font=("Segoe UI", 12),
+            text_color="#344054",
+        ).pack(anchor="w", padx=28)
+
+        # A chave do dicionário é exibida; o valor é o ID usado pelo banco.
+        opcoes_de_produto = {
+            f"{produto['id']} - {produto['name']}": produto["id"]
+            for produto in listar_produtos()
+        }
+        seletor_produto = ctk.CTkComboBox(
+            painel,
+            values=list(opcoes_de_produto) or ["Nenhum produto cadastrado"],
+            height=40,
+            width=450,
+        )
+        seletor_produto.pack(anchor="w", padx=28, pady=(4, 14))
+
+        ctk.CTkLabel(
+            painel,
+            text="Quantidade",
+            font=("Segoe UI", 12),
+            text_color="#344054",
+        ).pack(anchor="w", padx=28)
+        campo_quantidade = ctk.CTkEntry(
+            painel,
+            placeholder_text="Ex.: 10",
+            width=210,
+            height=40,
+        )
+        campo_quantidade.pack(anchor="w", padx=28, pady=(4, 21))
+
+        def confirmar_movimentacao():
+            try:
+                id_produto = opcoes_de_produto.get(seletor_produto.get())
+                if not id_produto:
+                    raise ValueError("Selecione um produto válido.")
+
+                registrar_movimentacao(
+                    id_produto,
+                    tipo,
+                    campo_quantidade.get(),
+                )
+                messagebox.showinfo(
+                    "Movimentação registrada",
+                    f"{tipo} registrada com sucesso.",
+                    parent=self,
+                )
+                self.mostrar_movimentacao(tipo)
+            except ValueError as erro:
+                messagebox.showerror(
+                    "Não foi possível registrar",
+                    str(erro),
+                    parent=self,
+                )
+
+        cor_do_botao = CORES["success"] if tipo == "Entrada" else CORES["danger"]
+        ctk.CTkButton(
+            painel,
+            text=f"Confirmar {tipo.lower()}",
+            command=confirmar_movimentacao,
+            height=42,
+            width=220,
+            fg_color=cor_do_botao,
+        ).pack(anchor="w", padx=28, pady=(0, 28))
+
+    # -------------------------------------------------------------------------
+    # Tela de histórico
+    # -------------------------------------------------------------------------
+    def mostrar_historico(self):
+        self.iniciar_pagina(
+            "Histórico de movimentações",
+            "Todas as entradas e saídas registradas",
+        )
+
+        area_da_tabela = ctk.CTkFrame(self.area_conteudo, fg_color="transparent")
+        area_da_tabela.pack(fill="both", expand=True, padx=34, pady=(0, 30))
+        quadro, tabela = self.criar_tabela(
+            area_da_tabela,
+            ("ID", "Produto", "Tipo", "Quantidade", "Data e hora"),
+            (70, 360, 140, 130, 220),
+        )
+        quadro.pack(fill="both", expand=True)
+
+        for movimentacao in listar_historico_de_movimentacoes():
+            tag = "low" if movimentacao["movement_type"] == "Entrada" else "out"
+            tabela.insert(
+                "",
+                "end",
+                values=(
+                    movimentacao["id"],
+                    movimentacao["product_name"],
+                    movimentacao["movement_type"],
+                    movimentacao["quantity"],
+                    movimentacao["movement_date"],
+                ),
+                tags=(tag,),
+            )
+
+
+# =============================================================================
+# 5. INÍCIO DO PROGRAMA
+# =============================================================================
+if __name__ == "__main__":
+    criar_banco_de_dados()
+    aplicativo = AplicacaoEstoque()
+    aplicativo.mainloop()

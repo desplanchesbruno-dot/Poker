@@ -1,0 +1,1113 @@
+
+
+# ==========================================
+# IMPORTAÇÕES
+# ==========================================
+
+import json
+import math
+import os
+import random
+
+import pygame
+
+
+# ==========================================
+# CONFIGURAÇÕES
+# ==========================================
+
+LARGURA_TELA = 960
+ALTURA_TELA = 600
+ALTURA_CHAO = 80
+TAXA_DE_QUADROS = 60
+ARQUIVO_SALVAMENTO = "save.json"
+PASTA_SONS = "sounds"
+
+
+# ==========================================
+# CORES
+# ==========================================
+
+BRANCO = (250, 250, 250)
+PRETO = (25, 28, 40)
+CINZA_ESCURO = (53, 60, 77)
+CINZA_CLARO = (210, 220, 230)
+AMARELO = (255, 210, 64)
+LARANJA = (255, 137, 56)
+VERMELHO = (224, 75, 75)
+VERDE = (73, 180, 99)
+AZUL = (72, 156, 235)
+ROXO = (137, 90, 200)
+
+
+# ==========================================
+# CONFIGURAÇÕES DOS NÍVEIS
+# ==========================================
+
+NIVEIS = [
+    {
+        "nome": "PRIMAVERA",
+        "tema": "primavera",
+        "velocidade": 210,
+        "espaco": 195,
+        "intervalo": 1.75,
+        "meta": 10,
+        "cor_obstaculo": (59, 169, 86),
+        "cor_ceu": (105, 198, 243),
+    },
+    {
+        "nome": "DESERTO",
+        "tema": "deserto",
+        "velocidade": 245,
+        "espaco": 175,
+        "intervalo": 1.62,
+        "meta": 15,
+        "cor_obstaculo": (74, 150, 73),
+        "cor_ceu": (239, 153, 85),
+    },
+    {
+        "nome": "NOITE",
+        "tema": "noite",
+        "velocidade": 280,
+        "espaco": 160,
+        "intervalo": 1.50,
+        "meta": 20,
+        "cor_obstaculo": (70, 119, 177),
+        "cor_ceu": (21, 32, 70),
+    },
+    {
+        "nome": "TEMPESTADE",
+        "tema": "tempestade",
+        "velocidade": 320,
+        "espaco": 145,
+        "intervalo": 1.37,
+        "meta": 25,
+        "cor_obstaculo": (77, 106, 133),
+        "cor_ceu": (55, 69, 91),
+    },
+    {
+        "nome": "VULCÃO",
+        "tema": "vulcao",
+        "velocidade": 360,
+        "espaco": 132,
+        "intervalo": 1.24,
+        "meta": 30,
+        "cor_obstaculo": (79, 58, 57),
+        "cor_ceu": (151, 50, 39),
+    },
+    {
+        "nome": "ESPAÇO",
+        "tema": "espaco",
+        "velocidade": 405,
+        "espaco": 120,
+        "intervalo": 1.12,
+        "meta": 40,
+        "cor_obstaculo": (107, 91, 192),
+        "cor_ceu": (15, 18, 48),
+    },
+]
+
+
+# ==========================================
+# FUNÇÕES AUXILIARES
+# ==========================================
+
+def limitar(valor, minimo, maximo):
+    """Mantém um número dentro de um intervalo."""
+    if valor < minimo:
+        return minimo
+    if valor > maximo:
+        return maximo
+    return valor
+
+
+def desenhar_texto(tela, texto, fonte, cor, centro, sombra=True):
+    """Desenha um texto centralizado, com uma sombra simples opcional."""
+    imagem_texto = fonte.render(texto, True, cor)
+    retangulo_texto = imagem_texto.get_rect(center=centro)
+
+    if sombra:
+        imagem_sombra = fonte.render(texto, True, (30, 35, 48))
+        retangulo_sombra = imagem_sombra.get_rect(center=(centro[0] + 3, centro[1] + 4))
+        tela.blit(imagem_sombra, retangulo_sombra)
+
+    tela.blit(imagem_texto, retangulo_texto)
+    return retangulo_texto
+
+
+def desenhar_painel(tela, retangulo, cor=(255, 255, 255, 210), raio=18):
+    """Desenha um painel claro e semitransparente com sombra."""
+    sombra = pygame.Rect(retangulo.x + 5, retangulo.y + 7, retangulo.width, retangulo.height)
+    pygame.draw.rect(tela, (28, 35, 50), sombra, border_radius=raio)
+
+    superficie = pygame.Surface((retangulo.width, retangulo.height), pygame.SRCALPHA)
+    pygame.draw.rect(superficie, cor, superficie.get_rect(), border_radius=raio)
+    tela.blit(superficie, retangulo)
+
+
+def cor_clara(cor, quantidade=35):
+    """Cria uma cor um pouco mais clara, útil para detalhes visuais."""
+    vermelho = limitar(cor[0] + quantidade, 0, 255)
+    verde = limitar(cor[1] + quantidade, 0, 255)
+    azul = limitar(cor[2] + quantidade, 0, 255)
+    return vermelho, verde, azul
+
+
+def medalha_da_pontuacao(pontuacao):
+    """Retorna o nome e a cor da medalha da rodada."""
+    if pontuacao >= 30:
+        return "OURO", (246, 193, 56)
+    if pontuacao >= 20:
+        return "PRATA", (190, 202, 215)
+    if pontuacao >= 10:
+        return "BRONZE", (194, 126, 72)
+    return "SEM MEDALHA", (150, 157, 165)
+
+
+def criar_elementos_cenario(tema):
+    """Cria posições iniciais fixas para estrelas, chuva, poeira e nuvens."""
+    elementos = []
+
+    quantidade = 24
+    if tema == "espaco":
+        quantidade = 72
+    elif tema == "noite":
+        quantidade = 48
+    elif tema == "tempestade":
+        quantidade = 42
+
+    for indice in range(quantidade):
+        elemento = {
+            "x": random.randint(0, LARGURA_TELA),
+            "y": random.randint(25, ALTURA_TELA - ALTURA_CHAO - 20),
+            "tamanho": random.randint(2, 7),
+            "velocidade": random.randint(15, 90),
+        }
+        elementos.append(elemento)
+
+    return elementos
+
+
+def desenhar_nuvem(tela, posicao_x, posicao_y, escala=1.0, cor=(255, 255, 255)):
+    """Monta uma nuvem usando círculos e um retângulo."""
+    largura = int(78 * escala)
+    altura = int(26 * escala)
+    pygame.draw.ellipse(tela, cor, (posicao_x, posicao_y, largura, altura))
+    pygame.draw.circle(tela, cor, (int(posicao_x + 24 * escala), int(posicao_y + 10 * escala)), int(15 * escala))
+    pygame.draw.circle(tela, cor, (int(posicao_x + 47 * escala), int(posicao_y + 5 * escala)), int(19 * escala))
+
+
+def desenhar_cenario(tela, nivel, tempo, elementos):
+    """Desenha o fundo de cada mapa. Os elementos se movem para dar vida ao cenário."""
+    tema = nivel["tema"]
+    tela.fill(nivel["cor_ceu"])
+
+    if tema == "primavera":
+        for indice in range(4):
+            posicao_x = (indice * 280 - tempo * (18 + indice * 4)) % 1180 - 100
+            desenhar_nuvem(tela, posicao_x, 55 + indice * 65, 0.8 + indice * 0.1)
+        pygame.draw.ellipse(tela, (94, 183, 103), (-100, 430, 700, 170))
+        pygame.draw.ellipse(tela, (70, 157, 80), (380, 445, 760, 160))
+        for indice in range(7):
+            arvore_x = indice * 160 - int((tempo * 35) % 160)
+            pygame.draw.rect(tela, (112, 77, 52), (arvore_x + 20, 440, 18, 80))
+            pygame.draw.circle(tela, (48, 142, 69), (arvore_x + 29, 425), 38)
+            pygame.draw.circle(tela, (69, 165, 78), (arvore_x + 5, 440), 27)
+
+    elif tema == "deserto":
+        pygame.draw.circle(tela, (255, 224, 128), (790, 105), 54)
+        pygame.draw.polygon(tela, (174, 102, 70), [(0, 420), (170, 255), (335, 420)])
+        pygame.draw.polygon(tela, (194, 117, 75), [(260, 420), (500, 215), (740, 420)])
+        pygame.draw.polygon(tela, (158, 89, 66), [(590, 420), (805, 270), (1050, 420)])
+        pygame.draw.ellipse(tela, (231, 177, 93), (-100, 430, 700, 150))
+        pygame.draw.ellipse(tela, (212, 151, 72), (340, 455, 770, 125))
+        for elemento in elementos:
+            poeira_x = (elemento["x"] - tempo * elemento["velocidade"]) % (LARGURA_TELA + 50)
+            poeira_y = elemento["y"] % 180 + 390
+            pygame.draw.circle(tela, (245, 196, 119), (int(poeira_x), int(poeira_y)), 2)
+
+    elif tema == "noite":
+        for elemento in elementos:
+            brilho = 150 + int(90 * math.sin(tempo * 2 + elemento["x"]))
+            pygame.draw.circle(tela, (brilho, brilho, 220), (elemento["x"], elemento["y"]), max(1, elemento["tamanho"] // 3))
+        pygame.draw.circle(tela, (247, 243, 211), (760, 115), 52)
+        pygame.draw.circle(tela, (225, 220, 189), (742, 102), 8)
+        pygame.draw.circle(tela, (225, 220, 189), (782, 128), 11)
+        for indice in range(3):
+            posicao_x = (indice * 380 - tempo * 24) % 1200 - 120
+            desenhar_nuvem(tela, posicao_x, 190 + indice * 85, 1.15, (54, 67, 108))
+        pygame.draw.ellipse(tela, (34, 55, 79), (-80, 465, 1150, 130))
+
+    elif tema == "tempestade":
+        for indice in range(5):
+            posicao_x = (indice * 250 - tempo * 40) % 1200 - 120
+            desenhar_nuvem(tela, posicao_x, 45 + (indice % 2) * 80, 1.55, (62, 74, 91))
+        for elemento in elementos:
+            chuva_x = (elemento["x"] - tempo * 125) % LARGURA_TELA
+            chuva_y = (elemento["y"] + tempo * 380) % (ALTURA_TELA - ALTURA_CHAO)
+            pygame.draw.line(tela, (174, 207, 230), (chuva_x, chuva_y), (chuva_x - 5, chuva_y + 13), 2)
+        if int(tempo * 2.2) % 17 == 0:
+            pygame.draw.polygon(tela, (244, 243, 167), [(190, 155), (165, 240), (205, 240), (183, 320), (250, 215), (212, 215)])
+        pygame.draw.ellipse(tela, (39, 55, 69), (-100, 450, 1200, 150))
+
+    elif tema == "vulcao":
+        pygame.draw.polygon(tela, (67, 51, 55), [(120, 465), (330, 185), (510, 465)])
+        pygame.draw.polygon(tela, (63, 49, 51), [(420, 465), (680, 235), (900, 465)])
+        pygame.draw.polygon(tela, (250, 95, 38), [(300, 240), (330, 185), (365, 245), (337, 230)])
+        pygame.draw.ellipse(tela, (238, 76, 31), (-100, 485, 1160, 105))
+        pygame.draw.ellipse(tela, (255, 151, 40), (-100, 520, 1160, 75))
+        for elemento in elementos:
+            cinza_x = (elemento["x"] - tempo * elemento["velocidade"] * 0.35) % LARGURA_TELA
+            cinza_y = (elemento["y"] + tempo * 25) % 400
+            pygame.draw.circle(tela, (107, 85, 79), (int(cinza_x), int(cinza_y)), elemento["tamanho"] // 2 + 1)
+
+    elif tema == "espaco":
+        for elemento in elementos:
+            estrela_x = (elemento["x"] - tempo * elemento["velocidade"] * 0.2) % LARGURA_TELA
+            tamanho = max(1, elemento["tamanho"] // 3)
+            pygame.draw.circle(tela, (210, 226, 255), (int(estrela_x), elemento["y"]), tamanho)
+        pygame.draw.circle(tela, (107, 87, 182), (785, 175), 80)
+        pygame.draw.circle(tela, (147, 120, 220), (760, 148), 22)
+        pygame.draw.ellipse(tela, (191, 162, 242), (670, 155, 230, 45), 3)
+        meteoro_x = int((tempo * 260) % 1300) - 220
+        pygame.draw.line(tela, (255, 181, 92), (meteoro_x, 90), (meteoro_x + 80, 130), 5)
+        pygame.draw.ellipse(tela, (24, 29, 64), (-100, 470, 1200, 130))
+
+    # O chão aparece sobre o cenário e muda de cor em cada tema.
+    cores_chao = {
+        "primavera": (62, 161, 78),
+        "deserto": (202, 139, 67),
+        "noite": (36, 53, 75),
+        "tempestade": (48, 61, 75),
+        "vulcao": (83, 45, 41),
+        "espaco": (34, 38, 76),
+    }
+    cor_chao = cores_chao[tema]
+    pygame.draw.rect(tela, cor_chao, (0, ALTURA_TELA - ALTURA_CHAO, LARGURA_TELA, ALTURA_CHAO))
+    pygame.draw.line(tela, cor_clara(cor_chao, 40), (0, ALTURA_TELA - ALTURA_CHAO), (LARGURA_TELA, ALTURA_TELA - ALTURA_CHAO), 4)
+
+
+# ==========================================
+# CLASSE JOGADOR
+# ==========================================
+
+class Jogador:
+    """Representa o pássaro controlado pelo jogador."""
+
+    def __init__(self):
+        self.posicao_x = 190
+        self.posicao_y = ALTURA_TELA // 2
+        self.velocidade_vertical = 0.0
+        self.gravidade = 1150
+        self.impulso = -385
+        self.raio_colisao = 19
+        self.angulo = 0
+        self.tempo_asas = 0
+
+    @property
+    def rect(self):
+        """Um retângulo simples é suficiente para a colisão didática do pássaro."""
+        tamanho = self.raio_colisao * 2
+        return pygame.Rect(self.posicao_x - self.raio_colisao, self.posicao_y - self.raio_colisao, tamanho, tamanho)
+
+    def bater_asas(self):
+        self.velocidade_vertical = self.impulso
+        self.tempo_asas = 0
+
+    def atualizar(self, delta_tempo):
+        self.velocidade_vertical += self.gravidade * delta_tempo
+        self.posicao_y += self.velocidade_vertical * delta_tempo
+        self.tempo_asas += delta_tempo
+
+        # O ângulo acompanha a velocidade e deixa o voo mais expressivo.
+        self.angulo = limitar(-self.velocidade_vertical * 0.11, -55, 35)
+
+        if self.posicao_y - self.raio_colisao < 0:
+            self.posicao_y = self.raio_colisao
+            self.velocidade_vertical = 0
+
+    def desenhar(self, tela):
+        superficie_passaro = pygame.Surface((80, 70), pygame.SRCALPHA)
+        centro = (40, 35)
+        movimento_asas = int(math.sin(self.tempo_asas * 18) * 6)
+
+        # Asa atrás do corpo.
+        pygame.draw.ellipse(superficie_passaro, (239, 149, 49), (14, 30 + movimento_asas, 32, 21))
+        # Corpo, barriga e olho.
+        pygame.draw.ellipse(superficie_passaro, (255, 202, 69), (20, 17, 45, 35))
+        pygame.draw.ellipse(superficie_passaro, (255, 229, 133), (33, 29, 24, 18))
+        pygame.draw.circle(superficie_passaro, BRANCO, (53, 25), 8)
+        pygame.draw.circle(superficie_passaro, PRETO, (55, 26), 3)
+        # Bico e uma asa visível.
+        pygame.draw.polygon(superficie_passaro, LARANJA, [(62, 31), (76, 36), (62, 41)])
+        pygame.draw.ellipse(superficie_passaro, (247, 170, 45), (27, 37 - movimento_asas // 2, 26, 15))
+
+        superficie_girada = pygame.transform.rotozoom(superficie_passaro, self.angulo, 1)
+        retangulo_girado = superficie_girada.get_rect(center=(self.posicao_x, self.posicao_y))
+        tela.blit(superficie_girada, retangulo_girado)
+
+
+# ==========================================
+# CLASSE OBSTÁCULO
+# ==========================================
+
+class Obstaculo:
+    """Um par de obstáculos: uma parte superior e outra inferior."""
+
+    def __init__(self, posicao_x, altura_superior, nivel):
+        self.posicao_x = posicao_x
+        self.altura_superior = altura_superior
+        self.largura = 72
+        self.tamanho_espaco = nivel["espaco"]
+        self.velocidade = nivel["velocidade"]
+        self.cor = nivel["cor_obstaculo"]
+        self.tipo = nivel["tema"]
+        self.ja_deu_ponto = False
+
+    @property
+    def rect_superior(self):
+        return pygame.Rect(self.posicao_x, 0, self.largura, self.altura_superior)
+
+    @property
+    def rect_inferior(self):
+        inicio_inferior = self.altura_superior + self.tamanho_espaco
+        altura_inferior = ALTURA_TELA - ALTURA_CHAO - inicio_inferior
+        return pygame.Rect(self.posicao_x, inicio_inferior, self.largura, altura_inferior)
+
+    def mover(self, delta_tempo):
+        self.posicao_x -= self.velocidade * delta_tempo
+
+    def saiu_da_tela(self):
+        return self.posicao_x + self.largura < -5
+
+    def colidiu_com(self, jogador):
+        if jogador.rect.colliderect(self.rect_superior):
+            return True
+        if jogador.rect.colliderect(self.rect_inferior):
+            return True
+        return False
+
+    def desenhar_parte(self, tela, retangulo, e_superior):
+        """Desenha a mesma hitbox com aparência diferente em cada mapa."""
+        pygame.draw.rect(tela, self.cor, retangulo)
+        pygame.draw.rect(tela, cor_clara(self.cor, 35), retangulo, 3)
+
+        if self.tipo == "primavera":
+            # Tronco e copa fazem o obstáculo parecer uma árvore muito grande.
+            pygame.draw.rect(tela, (106, 72, 43), (retangulo.x + 25, retangulo.y, 20, retangulo.height))
+            borda_y = retangulo.bottom - 16 if e_superior else retangulo.y
+            pygame.draw.ellipse(tela, (51, 143, 66), (retangulo.x - 8, borda_y - 10, 88, 28))
+
+        elif self.tipo == "deserto":
+            # Espinhos simples transformam o bloco em um cacto.
+            for altura in range(retangulo.y + 12, retangulo.bottom - 8, 22):
+                pygame.draw.line(tela, (211, 236, 152), (retangulo.x + 10, altura), (retangulo.x + 2, altura - 4), 2)
+                pygame.draw.line(tela, (211, 236, 152), (retangulo.right - 10, altura), (retangulo.right - 2, altura - 4), 2)
+
+        elif self.tipo == "noite":
+            # Linhas quebradas dão uma aparência de rocha.
+            for altura in range(retangulo.y + 14, retangulo.bottom, 28):
+                pygame.draw.line(tela, (118, 163, 212), (retangulo.x + 8, altura), (retangulo.x + 35, altura - 7), 3)
+
+        elif self.tipo == "tempestade":
+            for altura in range(retangulo.y + 12, retangulo.bottom, 25):
+                pygame.draw.line(tela, (186, 220, 234), (retangulo.x + 12, altura), (retangulo.x + 35, altura + 8), 2)
+
+        elif self.tipo == "vulcao":
+            for altura in range(retangulo.y + 16, retangulo.bottom, 30):
+                pygame.draw.circle(tela, (213, 73, 35), (retangulo.x + 24, altura), 5)
+                pygame.draw.circle(tela, (246, 123, 41), (retangulo.x + 48, altura + 8), 3)
+
+        elif self.tipo == "espaco":
+            pygame.draw.rect(tela, (109, 223, 240), (retangulo.x + 9, retangulo.y, 6, retangulo.height))
+            pygame.draw.rect(tela, (157, 121, 231), (retangulo.right - 16, retangulo.y, 6, retangulo.height))
+            for altura in range(retangulo.y + 14, retangulo.bottom, 35):
+                pygame.draw.circle(tela, (95, 245, 240), (retangulo.x + 36, altura), 4)
+
+    def desenhar(self, tela):
+        self.desenhar_parte(tela, self.rect_superior, True)
+        self.desenhar_parte(tela, self.rect_inferior, False)
+
+
+# ==========================================
+# CLASSE PARTÍCULA
+# ==========================================
+
+class Particula:
+    """Uma partícula simples usada em asas, pontos, chuva visual e colisões."""
+
+    def __init__(self, posicao_x, posicao_y, cor, velocidade_x, velocidade_y, tamanho=5, vida=0.7):
+        self.posicao_x = posicao_x
+        self.posicao_y = posicao_y
+        self.cor = cor
+        self.velocidade_x = velocidade_x
+        self.velocidade_y = velocidade_y
+        self.tamanho = tamanho
+        self.vida = vida
+        self.vida_maxima = vida
+
+    def atualizar(self, delta_tempo):
+        self.posicao_x += self.velocidade_x * delta_tempo
+        self.posicao_y += self.velocidade_y * delta_tempo
+        self.velocidade_y += 180 * delta_tempo
+        self.vida -= delta_tempo
+
+    def terminou(self):
+        return self.vida <= 0
+
+    def desenhar(self, tela):
+        proporcao_vida = self.vida / self.vida_maxima
+        raio = max(1, int(self.tamanho * proporcao_vida))
+        pygame.draw.circle(tela, self.cor, (int(self.posicao_x), int(self.posicao_y)), raio)
+
+
+# ==========================================
+# CLASSE BOTÃO
+# ==========================================
+
+class Botao:
+    """Botão reutilizável para todas as telas do jogo."""
+
+    def __init__(self, texto, centro, largura=270, altura=54, cor=AZUL, identificador=""):
+        self.texto = texto
+        self.retangulo = pygame.Rect(0, 0, largura, altura)
+        self.retangulo.center = centro
+        self.cor = cor
+        self.identificador = identificador
+
+    def contem(self, posicao_mouse):
+        return self.retangulo.collidepoint(posicao_mouse)
+
+    def desenhar(self, tela, fonte, posicao_mouse, desabilitado=False):
+        esta_sobre = self.contem(posicao_mouse) and not desabilitado
+        deslocamento = -3 if esta_sobre else 0
+        retangulo_desenho = self.retangulo.move(0, deslocamento)
+
+        if desabilitado:
+            cor_botao = (112, 120, 133)
+        elif esta_sobre:
+            cor_botao = cor_clara(self.cor, 25)
+        else:
+            cor_botao = self.cor
+
+        pygame.draw.rect(tela, (33, 40, 55), self.retangulo.move(0, 5), border_radius=16)
+        pygame.draw.rect(tela, cor_botao, retangulo_desenho, border_radius=16)
+        pygame.draw.rect(tela, BRANCO, retangulo_desenho, width=2, border_radius=16)
+        desenhar_texto(tela, self.texto, fonte, BRANCO, retangulo_desenho.center)
+
+
+# ==========================================
+# FUNÇÕES DE SALVAMENTO E SOM
+# ==========================================
+
+def criar_dados_padrao():
+    melhores_pontuacoes = {}
+    for numero_nivel in range(1, len(NIVEIS) + 1):
+        melhores_pontuacoes[str(numero_nivel)] = 0
+
+    return {
+        "nivel_desbloqueado": 1,
+        "melhores_pontuacoes": melhores_pontuacoes,
+        "conquistas": {
+            "primeiro_voo": False,
+            "piloto_habilidoso": False,
+            "sobrevivente": False,
+            "mestre_do_ceu": False,
+        },
+        "niveis_concluidos": [],
+        "som_ativo": True,
+    }
+
+
+def carregar_progresso():
+    """Lê o save.json; se ele não existir ou estiver inválido, cria um novo."""
+    dados_padrao = criar_dados_padrao()
+
+    if not os.path.exists(ARQUIVO_SALVAMENTO):
+        salvar_progresso(dados_padrao)
+        return dados_padrao
+
+    try:
+        with open(ARQUIVO_SALVAMENTO, "r", encoding="utf-8") as arquivo:
+            dados = json.load(arquivo)
+    except (OSError, json.JSONDecodeError):
+        salvar_progresso(dados_padrao)
+        return dados_padrao
+
+    # Garante compatibilidade se uma versão antiga não tiver algum campo novo.
+    for chave, valor in dados_padrao.items():
+        if chave not in dados:
+            dados[chave] = valor
+
+    for numero_nivel in range(1, len(NIVEIS) + 1):
+        chave_nivel = str(numero_nivel)
+        if chave_nivel not in dados["melhores_pontuacoes"]:
+            dados["melhores_pontuacoes"][chave_nivel] = 0
+
+    salvar_progresso(dados)
+    return dados
+
+
+def salvar_progresso(dados):
+    with open(ARQUIVO_SALVAMENTO, "w", encoding="utf-8") as arquivo:
+        json.dump(dados, arquivo, ensure_ascii=False, indent=4)
+
+
+def carregar_sons():
+    """Tenta carregar sons opcionais sem interromper o jogo se não existirem."""
+    sons = {}
+    arquivos = {
+        "asa": "wing.wav",
+        "ponto": "point.wav",
+        "colisao": "hit.wav",
+        "concluido": "complete.wav",
+    }
+
+    for nome, arquivo_som in arquivos.items():
+        caminho = os.path.join(PASTA_SONS, arquivo_som)
+        if os.path.exists(caminho):
+            try:
+                sons[nome] = pygame.mixer.Sound(caminho)
+            except pygame.error:
+                # Arquivos inválidos simplesmente não recebem som.
+                pass
+
+    return sons
+
+
+def tocar_som(sons, nome, som_ativo):
+    if som_ativo and nome in sons:
+        sons[nome].play()
+
+
+def registrar_pontuacao(progresso, numero_nivel, pontuacao):
+    chave_nivel = str(numero_nivel)
+    melhor_atual = progresso["melhores_pontuacoes"][chave_nivel]
+    if pontuacao > melhor_atual:
+        progresso["melhores_pontuacoes"][chave_nivel] = pontuacao
+
+
+def atualizar_conquistas(progresso, numero_nivel, pontuacao, nivel_concluido=False):
+    """Atualiza conquistas e devolve uma lista com as conquistadas nesta rodada."""
+    novas_conquistas = []
+    conquistas = progresso["conquistas"]
+
+    if nivel_concluido and numero_nivel == 1 and not conquistas["primeiro_voo"]:
+        conquistas["primeiro_voo"] = True
+        novas_conquistas.append("PRIMEIRO VOO")
+
+    if pontuacao >= 20 and not conquistas["piloto_habilidoso"]:
+        conquistas["piloto_habilidoso"] = True
+        novas_conquistas.append("PILOTO HABILIDOSO")
+
+    if pontuacao >= 50 and not conquistas["sobrevivente"]:
+        conquistas["sobrevivente"] = True
+        novas_conquistas.append("SOBREVIVENTE")
+
+    if nivel_concluido and len(progresso["niveis_concluidos"]) == len(NIVEIS):
+        if not conquistas["mestre_do_ceu"]:
+            conquistas["mestre_do_ceu"] = True
+            novas_conquistas.append("MESTRE DO CÉU")
+
+    return novas_conquistas
+
+
+# ==========================================
+# FUNÇÕES DO MENU
+# ==========================================
+
+def desenhar_cabecalho_menu(tela, fontes, tempo):
+    """Desenha o título animado compartilhado por telas de menu."""
+    deslocamento = int(math.sin(tempo * 2.4) * 7)
+    desenhar_texto(tela, "FLIPPY", fontes["titulo"], AMARELO, (LARGURA_TELA // 2, 80 + deslocamento))
+    desenhar_texto(tela, "ADVENTURE", fontes["titulo"], BRANCO, (LARGURA_TELA // 2, 142 + deslocamento))
+
+    # Pequeno pássaro decorativo no título.
+    pygame.draw.ellipse(tela, AMARELO, (225, 102 + deslocamento, 45, 30))
+    pygame.draw.polygon(tela, LARANJA, [(267, 119 + deslocamento), (282, 125 + deslocamento), (267, 131 + deslocamento)])
+    pygame.draw.circle(tela, PRETO, (258, 113 + deslocamento), 3)
+
+
+def desenhar_menu_principal(tela, fontes, tempo, progresso):
+    tela.fill((63, 125, 193))
+    desenhar_nuvem(tela, 90 - (tempo * 18) % 170, 205, 1.0, (217, 241, 255))
+    desenhar_nuvem(tela, 650 - (tempo * 12) % 220, 255, 1.3, (217, 241, 255))
+    pygame.draw.ellipse(tela, (54, 139, 80), (-50, 500, 1080, 150))
+    desenhar_cabecalho_menu(tela, fontes, tempo)
+
+    botoes = [
+        Botao("JOGAR", (LARGURA_TELA // 2, 245), identificador="jogar"),
+        Botao("ESCOLHER NÍVEL", (LARGURA_TELA // 2, 312), cor=ROXO, identificador="niveis"),
+        Botao("COMO JOGAR", (LARGURA_TELA // 2, 379), cor=VERDE, identificador="ajuda"),
+        Botao("SAIR", (LARGURA_TELA // 2, 446), cor=VERMELHO, identificador="sair"),
+    ]
+
+    texto_som = "SOM: ON"
+    cor_som = VERDE
+    if not progresso["som_ativo"]:
+        texto_som = "SOM: OFF"
+        cor_som = VERMELHO
+    botoes.append(Botao(texto_som, (840, 550), 150, 42, cor_som, "som"))
+
+    posicao_mouse = pygame.mouse.get_pos()
+    for botao in botoes:
+        botao.desenhar(tela, fontes["botao"], posicao_mouse)
+
+    desenhar_texto(tela, "Seu próximo voo começa aqui!", fontes["pequena"], BRANCO, (LARGURA_TELA // 2, 520))
+    return botoes
+
+
+# ==========================================
+# FUNÇÕES DA SELEÇÃO DE NÍVEL
+# ==========================================
+
+def desenhar_selecao_nivel(tela, fontes, tempo, progresso):
+    tela.fill((38, 56, 88))
+    desenhar_texto(tela, "ESCOLHER NÍVEL", fontes["subtitulo"], BRANCO, (LARGURA_TELA // 2, 54))
+    desenhar_texto(tela, "Complete cada meta para abrir a próxima aventura", fontes["pequena"], CINZA_CLARO, (LARGURA_TELA // 2, 88))
+
+    botoes = []
+    posicao_mouse = pygame.mouse.get_pos()
+
+    for indice, nivel in enumerate(NIVEIS):
+        coluna = indice % 3
+        linha = indice // 3
+        posicao_x = 85 + coluna * 295
+        posicao_y = 125 + linha * 210
+        cartao = pygame.Rect(posicao_x, posicao_y, 245, 175)
+        numero_nivel = indice + 1
+        desbloqueado = numero_nivel <= progresso["nivel_desbloqueado"]
+        melhor = progresso["melhores_pontuacoes"][str(numero_nivel)]
+
+        cor_cartao = nivel["cor_ceu"]
+        if not desbloqueado:
+            cor_cartao = (79, 86, 105)
+        desenhar_painel(tela, cartao, (*cor_cartao, 230))
+        pygame.draw.rect(tela, BRANCO, cartao, 2, border_radius=18)
+        desenhar_texto(tela, "NÍVEL " + str(numero_nivel), fontes["botao"], BRANCO, (cartao.centerx, cartao.y + 30))
+        desenhar_texto(tela, nivel["nome"], fontes["media"], AMARELO if desbloqueado else CINZA_CLARO, (cartao.centerx, cartao.y + 67))
+
+        if desbloqueado:
+            status = "DESBLOQUEADO"
+            cor_status = (210, 255, 201)
+        else:
+            status = "BLOQUEADO"
+            cor_status = (255, 205, 205)
+            pygame.draw.circle(tela, (48, 53, 66), (cartao.centerx, cartao.y + 112), 15)
+            pygame.draw.rect(tela, CINZA_CLARO, (cartao.centerx - 8, cartao.y + 112, 16, 13), border_radius=3)
+            pygame.draw.arc(tela, CINZA_CLARO, (cartao.centerx - 8, cartao.y + 101, 16, 18), math.pi, 0, 2)
+
+        desenhar_texto(tela, status, fontes["pequena"], cor_status, (cartao.centerx, cartao.y + 108))
+        desenhar_texto(tela, "MELHOR: " + str(melhor), fontes["pequena"], BRANCO, (cartao.centerx, cartao.y + 143))
+
+        botao_cartao = Botao("", cartao.center, cartao.width, cartao.height, identificador="nivel_" + str(numero_nivel))
+        botoes.append(botao_cartao)
+
+    botao_voltar = Botao("VOLTAR", (LARGURA_TELA // 2, 558), 210, 45, VERMELHO, "voltar")
+    botao_voltar.desenhar(tela, fontes["botao"], posicao_mouse)
+    botoes.append(botao_voltar)
+    return botoes
+
+
+# ==========================================
+# FUNÇÕES DE GAMEPLAY
+# ==========================================
+
+def iniciar_nivel(numero_nivel):
+    """Cria todas as variáveis que pertencem a uma nova rodada."""
+    nivel = NIVEIS[numero_nivel - 1]
+    return {
+        "numero_nivel": numero_nivel,
+        "nivel": nivel,
+        "jogador": Jogador(),
+        "obstaculos": [],
+        "particulas": [],
+        "elementos": criar_elementos_cenario(nivel["tema"]),
+        "pontuacao": 0,
+        "tempo": 0.0,
+        "tempo_para_obstaculo": 1.1,
+        "novas_conquistas": [],
+    }
+
+
+def criar_particulas_de_asa(particulas, jogador):
+    for indice in range(6):
+        particula = Particula(
+            jogador.posicao_x - 18,
+            jogador.posicao_y + 9,
+            (255, 234, 154),
+            random.randint(-130, -35),
+            random.randint(-65, 65),
+            random.randint(3, 6),
+            0.45,
+        )
+        particulas.append(particula)
+
+
+def criar_particulas_de_colisao(particulas, jogador):
+    for indice in range(28):
+        particula = Particula(
+            jogador.posicao_x,
+            jogador.posicao_y,
+            random.choice([AMARELO, LARANJA, BRANCO]),
+            random.randint(-230, 230),
+            random.randint(-240, 100),
+            random.randint(3, 7),
+            0.9,
+        )
+        particulas.append(particula)
+
+
+def atualizar_gameplay(rodada, delta_tempo, progresso, sons):
+    """Atualiza física, obstáculos, partículas, pontos e colisões."""
+    rodada["tempo"] += delta_tempo
+    rodada["tempo_para_obstaculo"] -= delta_tempo
+    jogador = rodada["jogador"]
+    jogador.atualizar(delta_tempo)
+
+    if rodada["tempo_para_obstaculo"] <= 0:
+        nivel = rodada["nivel"]
+        margem = 80
+        altura_maxima = ALTURA_TELA - ALTURA_CHAO - nivel["espaco"] - margem
+        altura_superior = random.randint(margem, altura_maxima)
+        novo_obstaculo = Obstaculo(LARGURA_TELA + 35, altura_superior, nivel)
+        rodada["obstaculos"].append(novo_obstaculo)
+        rodada["tempo_para_obstaculo"] = nivel["intervalo"]
+
+    for obstaculo in rodada["obstaculos"]:
+        obstaculo.mover(delta_tempo)
+
+        if not obstaculo.ja_deu_ponto and obstaculo.posicao_x + obstaculo.largura < jogador.posicao_x:
+            obstaculo.ja_deu_ponto = True
+            rodada["pontuacao"] += 1
+            tocar_som(sons, "ponto", progresso["som_ativo"])
+
+            for indice in range(10):
+                rodada["particulas"].append(
+                    Particula(jogador.posicao_x, jogador.posicao_y, BRANCO, random.randint(-90, 90), random.randint(-110, 40), 4, 0.45)
+                )
+
+    for obstaculo in rodada["obstaculos"]:
+        if obstaculo.colidiu_com(jogador):
+            return "gameover"
+
+    if jogador.rect.bottom >= ALTURA_TELA - ALTURA_CHAO:
+        return "gameover"
+
+    # A lista é filtrada com um for tradicional para facilitar o entendimento.
+    obstaculos_restantes = []
+    for obstaculo in rodada["obstaculos"]:
+        if not obstaculo.saiu_da_tela():
+            obstaculos_restantes.append(obstaculo)
+    rodada["obstaculos"] = obstaculos_restantes
+
+    particulas_restantes = []
+    for particula in rodada["particulas"]:
+        particula.atualizar(delta_tempo)
+        if not particula.terminou():
+            particulas_restantes.append(particula)
+    rodada["particulas"] = particulas_restantes
+
+    if rodada["pontuacao"] >= rodada["nivel"]["meta"]:
+        return "concluido"
+
+    return "jogando"
+
+
+def desenhar_gameplay(tela, fontes, rodada, progresso):
+    nivel = rodada["nivel"]
+    desenhar_cenario(tela, nivel, rodada["tempo"], rodada["elementos"])
+
+    for obstaculo in rodada["obstaculos"]:
+        obstaculo.desenhar(tela)
+
+    for particula in rodada["particulas"]:
+        particula.desenhar(tela)
+
+    rodada["jogador"].desenhar(tela)
+
+    desenhar_painel(tela, pygame.Rect(20, 18, 190, 106), (20, 30, 48, 170), 14)
+    desenhar_texto(tela, "PONTOS: " + str(rodada["pontuacao"]), fontes["botao"], BRANCO, (115, 45), False)
+    desenhar_texto(tela, "META: " + str(nivel["meta"]), fontes["pequena"], AMARELO, (115, 75), False)
+    melhor = progresso["melhores_pontuacoes"][str(rodada["numero_nivel"])]
+    desenhar_texto(tela, "MELHOR: " + str(melhor), fontes["pequena"], BRANCO, (115, 101), False)
+    desenhar_texto(tela, nivel["nome"], fontes["media"], BRANCO, (LARGURA_TELA - 115, 36))
+    desenhar_texto(tela, "ESC: PAUSA", fontes["pequena"], BRANCO, (LARGURA_TELA - 95, 67))
+
+
+# ==========================================
+# FUNÇÕES DO GAME OVER
+# ==========================================
+
+def desenhar_game_over(tela, fontes, rodada, progresso):
+    desenhar_gameplay(tela, fontes, rodada, progresso)
+    camada = pygame.Surface((LARGURA_TELA, ALTURA_TELA), pygame.SRCALPHA)
+    camada.fill((15, 18, 30, 175))
+    tela.blit(camada, (0, 0))
+
+    painel = pygame.Rect(270, 115, 420, 405)
+    desenhar_painel(tela, painel)
+    desenhar_texto(tela, "GAME OVER", fontes["titulo"], VERMELHO, (LARGURA_TELA // 2, 167))
+    desenhar_texto(tela, "PONTUAÇÃO: " + str(rodada["pontuacao"]), fontes["media"], PRETO, (LARGURA_TELA // 2, 224), False)
+    melhor = progresso["melhores_pontuacoes"][str(rodada["numero_nivel"])]
+    desenhar_texto(tela, "MELHOR: " + str(melhor), fontes["media"], PRETO, (LARGURA_TELA // 2, 256), False)
+
+    botoes = [
+        Botao("TENTAR NOVAMENTE", (LARGURA_TELA // 2, 323), 300, 50, AZUL, "reiniciar"),
+        Botao("ESCOLHER NÍVEL", (LARGURA_TELA // 2, 385), 300, 50, ROXO, "niveis"),
+        Botao("MENU", (LARGURA_TELA // 2, 447), 300, 50, VERMELHO, "menu"),
+    ]
+    posicao_mouse = pygame.mouse.get_pos()
+    for botao in botoes:
+        botao.desenhar(tela, fontes["botao"], posicao_mouse)
+    desenhar_texto(tela, "Pressione R para reiniciar", fontes["pequena"], CINZA_ESCURO, (LARGURA_TELA // 2, 488), False)
+    return botoes
+
+
+# ==========================================
+# FUNÇÕES DA PAUSA
+# ==========================================
+
+def desenhar_pausa(tela, fontes, rodada, progresso):
+    desenhar_gameplay(tela, fontes, rodada, progresso)
+    camada = pygame.Surface((LARGURA_TELA, ALTURA_TELA), pygame.SRCALPHA)
+    camada.fill((18, 24, 39, 190))
+    tela.blit(camada, (0, 0))
+    painel = pygame.Rect(290, 130, 380, 345)
+    desenhar_painel(tela, painel)
+    desenhar_texto(tela, "JOGO PAUSADO", fontes["subtitulo"], ROXO, (LARGURA_TELA // 2, 185))
+
+    botoes = [
+        Botao("CONTINUAR", (LARGURA_TELA // 2, 247), 280, 50, VERDE, "continuar"),
+        Botao("REINICIAR", (LARGURA_TELA // 2, 310), 280, 50, AZUL, "reiniciar"),
+        Botao("SAIR PARA O MENU", (LARGURA_TELA // 2, 373), 280, 50, VERMELHO, "menu"),
+    ]
+    posicao_mouse = pygame.mouse.get_pos()
+    for botao in botoes:
+        botao.desenhar(tela, fontes["botao"], posicao_mouse)
+    desenhar_texto(tela, "ESC também continua", fontes["pequena"], CINZA_ESCURO, (LARGURA_TELA // 2, 427), False)
+    return botoes
+
+
+# ==========================================
+# TELAS COMPLEMENTARES
+# ==========================================
+
+def desenhar_como_jogar(tela, fontes):
+    tela.fill((44, 86, 132))
+    painel = pygame.Rect(150, 55, 660, 475)
+    desenhar_painel(tela, painel)
+    desenhar_texto(tela, "COMO JOGAR", fontes["subtitulo"], AZUL, (LARGURA_TELA // 2, 100))
+
+    instrucoes = [
+        ("ESPAÇO ou CLIQUE", "Bata as asas."),
+        ("EVITE OS OBSTÁCULOS", "Passe pelo espaço entre eles."),
+        ("GANHE PONTOS", "Cada obstáculo ultrapassado vale 1 ponto."),
+        ("COMPLETE OS NÍVEIS", "Alcance a meta para desbloquear o próximo mapa."),
+        ("ESC", "Pausa o jogo."),
+    ]
+    posicao_y = 153
+    for titulo, explicacao in instrucoes:
+        desenhar_texto(tela, titulo, fontes["botao"], PRETO, (LARGURA_TELA // 2, posicao_y), False)
+        desenhar_texto(tela, explicacao, fontes["pequena"], CINZA_ESCURO, (LARGURA_TELA // 2, posicao_y + 25), False)
+        posicao_y += 62
+
+    botao_voltar = Botao("VOLTAR", (LARGURA_TELA // 2, 475), 220, 48, VERMELHO, "voltar")
+    botao_voltar.desenhar(tela, fontes["botao"], pygame.mouse.get_pos())
+    return [botao_voltar]
+
+
+def desenhar_nivel_concluido(tela, fontes, rodada, progresso):
+    desenhar_cenario(tela, rodada["nivel"], rodada["tempo"], rodada["elementos"])
+    camada = pygame.Surface((LARGURA_TELA, ALTURA_TELA), pygame.SRCALPHA)
+    camada.fill((20, 30, 43, 145))
+    tela.blit(camada, (0, 0))
+    painel = pygame.Rect(250, 70, 460, 470)
+    desenhar_painel(tela, painel)
+    desenhar_texto(tela, "NÍVEL CONCLUÍDO!", fontes["subtitulo"], VERDE, (LARGURA_TELA // 2, 118))
+    desenhar_texto(tela, "Pontuação: " + str(rodada["pontuacao"]), fontes["media"], PRETO, (LARGURA_TELA // 2, 164), False)
+    desenhar_texto(tela, "PARABÉNS!", fontes["media"], LARANJA, (LARGURA_TELA // 2, 200), False)
+
+    nome_medalha, cor_medalha = medalha_da_pontuacao(rodada["pontuacao"])
+    pygame.draw.circle(tela, cor_medalha, (LARGURA_TELA // 2, 247), 30)
+    pygame.draw.circle(tela, BRANCO, (LARGURA_TELA // 2, 247), 30, 2)
+    desenhar_texto(tela, nome_medalha, fontes["pequena"], PRETO, (LARGURA_TELA // 2, 247), False)
+
+    if rodada["novas_conquistas"]:
+        texto = "CONQUISTA: " + rodada["novas_conquistas"][0]
+        desenhar_texto(tela, texto, fontes["pequena"], ROXO, (LARGURA_TELA // 2, 296), False)
+
+    botoes = []
+    if rodada["numero_nivel"] < len(NIVEIS):
+        proximo_texto = "PRÓXIMO NÍVEL"
+        botoes.append(Botao(proximo_texto, (LARGURA_TELA // 2, 366), 300, 52, AZUL, "proximo"))
+        botao_menu_y = 432
+    else:
+        desenhar_texto(tela, "Você dominou todas as aventuras!", fontes["pequena"], ROXO, (LARGURA_TELA // 2, 364), False)
+        botao_menu_y = 425
+
+    botoes.append(Botao("MENU", (LARGURA_TELA // 2, botao_menu_y), 300, 52, VERMELHO, "menu"))
+    posicao_mouse = pygame.mouse.get_pos()
+    for botao in botoes:
+        botao.desenhar(tela, fontes["botao"], posicao_mouse)
+    return botoes
+
+
+# ==========================================
+# LOOP PRINCIPAL
+# ==========================================
+
+def main():
+    pygame.init()
+    try:
+        pygame.mixer.init()
+    except pygame.error:
+        # Alguns computadores não possuem dispositivo de áudio disponível.
+        pass
+
+    tela = pygame.display.set_mode((LARGURA_TELA, ALTURA_TELA))
+    pygame.display.set_caption("Flippy Adventure")
+    relogio = pygame.time.Clock()
+
+    fontes = {
+        "titulo": pygame.font.SysFont("arial", 48, bold=True),
+        "subtitulo": pygame.font.SysFont("arial", 35, bold=True),
+        "media": pygame.font.SysFont("arial", 24, bold=True),
+        "botao": pygame.font.SysFont("arial", 20, bold=True),
+        "pequena": pygame.font.SysFont("arial", 16),
+    }
+
+    progresso = carregar_progresso()
+    sons = carregar_sons()
+    estado = "menu"
+    rodada = None
+    botoes_ativos = []
+    rodando = True
+    tempo_menu = 0.0
+
+    while rodando:
+        delta_tempo = relogio.tick(TAXA_DE_QUADROS) / 1000.0
+        tempo_menu += delta_tempo
+
+        # Primeiro tratamos os eventos: teclado, mouse e fechamento da janela.
+        for evento in pygame.event.get():
+            if evento.type == pygame.QUIT:
+                rodando = False
+
+            if evento.type == pygame.KEYDOWN:
+                if estado == "jogando":
+                    if evento.key == pygame.K_SPACE:
+                        rodada["jogador"].bater_asas()
+                        criar_particulas_de_asa(rodada["particulas"], rodada["jogador"])
+                        tocar_som(sons, "asa", progresso["som_ativo"])
+                    elif evento.key == pygame.K_ESCAPE:
+                        estado = "pausado"
+
+                elif estado == "pausado":
+                    if evento.key == pygame.K_ESCAPE:
+                        estado = "jogando"
+
+                elif estado == "gameover":
+                    if evento.key == pygame.K_r:
+                        rodada = iniciar_nivel(rodada["numero_nivel"])
+                        estado = "jogando"
+
+                elif estado == "ajuda":
+                    if evento.key == pygame.K_ESCAPE:
+                        estado = "menu"
+
+                elif estado == "niveis":
+                    if evento.key == pygame.K_ESCAPE:
+                        estado = "menu"
+
+            if evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
+                posicao_clique = evento.pos
+
+                if estado == "jogando":
+                    rodada["jogador"].bater_asas()
+                    criar_particulas_de_asa(rodada["particulas"], rodada["jogador"])
+                    tocar_som(sons, "asa", progresso["som_ativo"])
+                else:
+                    for botao in botoes_ativos:
+                        if botao.contem(posicao_clique):
+                            acao = botao.identificador
+
+                            if acao == "jogar":
+                                rodada = iniciar_nivel(progresso["nivel_desbloqueado"])
+                                estado = "jogando"
+                            elif acao == "niveis":
+                                estado = "niveis"
+                            elif acao == "ajuda":
+                                estado = "ajuda"
+                            elif acao == "sair":
+                                rodando = False
+                            elif acao == "som":
+                                progresso["som_ativo"] = not progresso["som_ativo"]
+                                salvar_progresso(progresso)
+                            elif acao == "voltar":
+                                estado = "menu"
+                            elif acao == "menu":
+                                estado = "menu"
+                            elif acao == "continuar":
+                                estado = "jogando"
+                            elif acao == "reiniciar":
+                                rodada = iniciar_nivel(rodada["numero_nivel"])
+                                estado = "jogando"
+                            elif acao == "proximo":
+                                proximo_nivel = rodada["numero_nivel"] + 1
+                                rodada = iniciar_nivel(proximo_nivel)
+                                estado = "jogando"
+                            elif acao.startswith("nivel_"):
+                                numero_nivel = int(acao.split("_")[1])
+                                if numero_nivel <= progresso["nivel_desbloqueado"]:
+                                    rodada = iniciar_nivel(numero_nivel)
+                                    estado = "jogando"
+
+        # A física só é atualizada enquanto a rodada está ativa.
+        if estado == "jogando":
+            resultado = atualizar_gameplay(rodada, delta_tempo, progresso, sons)
+
+            if resultado == "gameover":
+                criar_particulas_de_colisao(rodada["particulas"], rodada["jogador"])
+                registrar_pontuacao(progresso, rodada["numero_nivel"], rodada["pontuacao"])
+                atualizar_conquistas(progresso, rodada["numero_nivel"], rodada["pontuacao"])
+                salvar_progresso(progresso)
+                tocar_som(sons, "colisao", progresso["som_ativo"])
+                estado = "gameover"
+
+            elif resultado == "concluido":
+                numero_nivel = rodada["numero_nivel"]
+                registrar_pontuacao(progresso, numero_nivel, rodada["pontuacao"])
+                if numero_nivel not in progresso["niveis_concluidos"]:
+                    progresso["niveis_concluidos"].append(numero_nivel)
+                if numero_nivel < len(NIVEIS) and progresso["nivel_desbloqueado"] <= numero_nivel:
+                    progresso["nivel_desbloqueado"] = numero_nivel + 1
+                rodada["novas_conquistas"] = atualizar_conquistas(progresso, numero_nivel, rodada["pontuacao"], True)
+                salvar_progresso(progresso)
+                tocar_som(sons, "concluido", progresso["som_ativo"])
+                estado = "concluido"
+
+        # Por último desenhamos a tela correspondente ao estado atual.
+        if estado == "menu":
+            botoes_ativos = desenhar_menu_principal(tela, fontes, tempo_menu, progresso)
+        elif estado == "niveis":
+            botoes_ativos = desenhar_selecao_nivel(tela, fontes, tempo_menu, progresso)
+        elif estado == "ajuda":
+            botoes_ativos = desenhar_como_jogar(tela, fontes)
+        elif estado == "jogando":
+            botoes_ativos = []
+            desenhar_gameplay(tela, fontes, rodada, progresso)
+        elif estado == "pausado":
+            botoes_ativos = desenhar_pausa(tela, fontes, rodada, progresso)
+        elif estado == "gameover":
+            botoes_ativos = desenhar_game_over(tela, fontes, rodada, progresso)
+        elif estado == "concluido":
+            botoes_ativos = desenhar_nivel_concluido(tela, fontes, rodada, progresso)
+
+        pygame.display.flip()
+
+    pygame.quit()
+
+
+if __name__ == "__main__":
+    main()

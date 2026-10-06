@@ -1,0 +1,241 @@
+
+import random
+import time
+import tkinter as tk
+
+
+# Configurações da janela
+LARGURA_TELA = 800
+ALTURA_TELA = 600
+TITULO_JANELA = "Missão Estelar"
+COR_FUNDO = "#111827"
+COR_GRADE = "#1f2a44"
+COR_BARRA = "#24334d"
+COR_JOGADOR = "#55c7ff"
+COR_ESTRELA = "#ffd75a"
+COR_TEXTO = "#f8fafc"
+COR_TEXTO_SECUNDARIO = "#b9c7dd"
+COR_BOTAO = "#2f9e6e"
+COR_BOTAO_SECUNDARIO = "#3d587e"
+COR_PERIGO = "#c85454"
+
+# Configurações da partida
+TAMANHO_JOGADOR = 42
+VELOCIDADE_JOGADOR = 14
+RAIO_ESTRELA = 15
+DURACAO_PARTIDA = 30
+
+
+def criar_posicao_aleatoria():
+    """Sorteia uma posição segura para a estrela aparecer."""
+    posicao_x = random.randint(RAIO_ESTRELA + 10, LARGURA_TELA - RAIO_ESTRELA - 10)
+    posicao_y = random.randint(105, ALTURA_TELA - RAIO_ESTRELA - 10)
+    return [posicao_x, posicao_y]
+
+
+def jogador_colidiu_com_estrela():
+    """Verifica se o centro do jogador está próximo o suficiente da estrela."""
+    centro_jogador_x = jogador_x + TAMANHO_JOGADOR // 2
+    centro_jogador_y = jogador_y + TAMANHO_JOGADOR // 2
+    distancia_x = estrela[0] - centro_jogador_x
+    distancia_y = estrela[1] - centro_jogador_y
+    distancia_ao_quadrado = distancia_x ** 2 + distancia_y ** 2
+    distancia_de_colisao = RAIO_ESTRELA + TAMANHO_JOGADOR // 2
+
+    if distancia_ao_quadrado <= distancia_de_colisao ** 2:
+        return True
+    else:
+        return False
+
+
+def desenhar_fundo():
+    """Desenha o fundo escuro com uma grade discreta."""
+    tela.delete("all")
+    tela.create_rectangle(0, 0, LARGURA_TELA, ALTURA_TELA, fill=COR_FUNDO, outline="")
+
+    for posicao_x in range(0, LARGURA_TELA, 40):
+        tela.create_line(posicao_x, 0, posicao_x, ALTURA_TELA, fill=COR_GRADE)
+
+    for posicao_y in range(0, ALTURA_TELA, 40):
+        tela.create_line(0, posicao_y, LARGURA_TELA, posicao_y, fill=COR_GRADE)
+
+
+def esconder_botoes():
+    """Esconde todos os botões antes de trocar de tela."""
+    botao_jogar.place_forget()
+    botao_sair.place_forget()
+    botao_reiniciar.place_forget()
+    botao_menu.place_forget()
+
+
+def desenhar_menu():
+    """Desenha a tela inicial e exibe suas opções."""
+    desenhar_fundo()
+    tela.create_rectangle(140, 105, 660, 465, fill=COR_BARRA, outline=COR_JOGADOR, width=2)
+    tela.create_text(400, 175, text="MISSÃO ESTELAR", fill=COR_ESTRELA, font=("Arial", 32, "bold"))
+    tela.create_text(400, 220, text="Colete o máximo de estrelas antes do tempo acabar.", fill=COR_TEXTO, font=("Arial", 16))
+    tela.create_text(400, 265, text="Use as setas do teclado para pilotar.", fill=COR_TEXTO_SECUNDARIO, font=("Arial", 14))
+    tela.create_text(400, 295, text="Cada estrela vale 1 ponto.", fill=COR_TEXTO_SECUNDARIO, font=("Arial", 14))
+    tela.create_text(400, 405, text="Desafio: supere sua pontuação a cada partida!", fill=COR_ESTRELA, font=("Arial", 13, "bold"))
+
+    botao_jogar.place(x=285, y=330, width=230, height=45)
+    botao_sair.place(x=285, y=475, width=230, height=38)
+
+
+def mostrar_menu():
+    """Troca a interface para a tela inicial."""
+    global estado_tela
+
+    estado_tela = "menu"
+    esconder_botoes()
+    desenhar_menu()
+
+
+def iniciar_partida():
+    """Sai do menu e prepara uma nova partida."""
+    esconder_botoes()
+    reiniciar_jogo()
+
+
+def desenhar_cabecalho():
+    """Desenha placar, tempo restante e barra de progresso."""
+    tempo_restante = DURACAO_PARTIDA - tempo_decorrido
+    largura_barra = 180
+    progresso = tempo_restante / DURACAO_PARTIDA
+    largura_preenchida = int(largura_barra * progresso)
+
+    tela.create_rectangle(0, 0, LARGURA_TELA, 82, fill=COR_BARRA, outline="")
+    tela.create_text(25, 27, text="PONTOS", fill=COR_TEXTO_SECUNDARIO, anchor="w", font=("Arial", 10, "bold"))
+    tela.create_text(25, 52, text=str(pontos), fill=COR_ESTRELA, anchor="w", font=("Arial", 22, "bold"))
+    tela.create_text(180, 27, text="TEMPO", fill=COR_TEXTO_SECUNDARIO, anchor="w", font=("Arial", 10, "bold"))
+    tela.create_text(180, 52, text=str(tempo_restante) + " s", fill=COR_TEXTO, anchor="w", font=("Arial", 22, "bold"))
+    tela.create_rectangle(330, 33, 330 + largura_barra, 53, fill=COR_FUNDO, outline=COR_TEXTO_SECUNDARIO)
+    tela.create_rectangle(330, 33, 330 + largura_preenchida, 53, fill=COR_ESTRELA, outline="")
+    tela.create_text(550, 43, text="Colete as estrelas!", fill=COR_TEXTO, anchor="w", font=("Arial", 14, "bold"))
+
+
+def desenhar_jogo():
+    """Desenha a partida ou a tela de resultado."""
+    desenhar_fundo()
+    desenhar_cabecalho()
+
+    tela.create_oval(
+        jogador_x,
+        jogador_y,
+        jogador_x + TAMANHO_JOGADOR,
+        jogador_y + TAMANHO_JOGADOR,
+        fill=COR_JOGADOR,
+        outline=COR_TEXTO,
+        width=2,
+    )
+    tela.create_oval(
+        estrela[0] - RAIO_ESTRELA,
+        estrela[1] - RAIO_ESTRELA,
+        estrela[0] + RAIO_ESTRELA,
+        estrela[1] + RAIO_ESTRELA,
+        fill=COR_ESTRELA,
+        outline=COR_TEXTO,
+        width=1,
+    )
+    tela.create_text(estrela[0], estrela[1], text="+1", fill=COR_FUNDO, font=("Arial", 10, "bold"))
+
+    if estado_tela == "fim":
+        tela.create_rectangle(135, 180, 665, 420, fill=COR_BARRA, outline=COR_ESTRELA, width=2)
+        tela.create_text(400, 240, text="MISSÃO ENCERRADA", fill=COR_ESTRELA, font=("Arial", 25, "bold"))
+        tela.create_text(400, 290, text="Você coletou " + str(pontos) + " estrelas!", fill=COR_TEXTO, font=("Arial", 20))
+        tela.create_text(400, 325, text="Tente superar este resultado.", fill=COR_TEXTO_SECUNDARIO, font=("Arial", 14))
+
+
+def reiniciar_jogo():
+    """Cria os valores iniciais de uma nova partida."""
+    global jogador_x, jogador_y, estrela, pontos, tempo_inicial, tempo_decorrido, estado_tela
+
+    jogador_x = 100
+    jogador_y = 310
+    estrela = criar_posicao_aleatoria()
+    pontos = 0
+    tempo_inicial = time.time()
+    tempo_decorrido = 0
+    estado_tela = "jogando"
+    esconder_botoes()
+    tela.focus_set()
+    desenhar_jogo()
+
+
+def encerrar_partida():
+    """Mostra o resultado e as opções ao fim do cronômetro."""
+    global estado_tela
+
+    estado_tela = "fim"
+    desenhar_jogo()
+    botao_reiniciar.place(x=230, y=360, width=160, height=40)
+    botao_menu.place(x=410, y=360, width=160, height=40)
+
+
+def mover_jogador(evento):
+    """Move o jogador quando uma das setas do teclado é pressionada."""
+    global jogador_x, jogador_y, estrela, pontos
+
+    if estado_tela == "jogando":
+        if evento.keysym == "Left":
+            jogador_x = jogador_x - VELOCIDADE_JOGADOR
+        if evento.keysym == "Right":
+            jogador_x = jogador_x + VELOCIDADE_JOGADOR
+        if evento.keysym == "Up":
+            jogador_y = jogador_y - VELOCIDADE_JOGADOR
+        if evento.keysym == "Down":
+            jogador_y = jogador_y + VELOCIDADE_JOGADOR
+
+        if jogador_x < 0:
+            jogador_x = 0
+        if jogador_x + TAMANHO_JOGADOR > LARGURA_TELA:
+            jogador_x = LARGURA_TELA - TAMANHO_JOGADOR
+        if jogador_y < 82:
+            jogador_y = 82
+        if jogador_y + TAMANHO_JOGADOR > ALTURA_TELA:
+            jogador_y = ALTURA_TELA - TAMANHO_JOGADOR
+
+        if jogador_colidiu_com_estrela() == True:
+            pontos = pontos + 1
+            estrela = criar_posicao_aleatoria()
+
+        desenhar_jogo()
+
+
+def atualizar_tempo():
+    """Atualiza o cronômetro periodicamente enquanto a janela estiver aberta."""
+    global tempo_decorrido
+
+    if estado_tela == "jogando":
+        tempo_decorrido = int(time.time() - tempo_inicial)
+
+        if tempo_decorrido >= DURACAO_PARTIDA:
+            tempo_decorrido = DURACAO_PARTIDA
+            encerrar_partida()
+        else:
+            desenhar_jogo()
+
+    janela.after(100, atualizar_tempo)
+
+
+def encerrar_programa():
+    """Fecha a janela quando o botão Sair é pressionado."""
+    janela.destroy()
+
+
+janela = tk.Tk()
+janela.title(TITULO_JANELA)
+janela.resizable(False, False)
+
+tela = tk.Canvas(janela, width=LARGURA_TELA, height=ALTURA_TELA, highlightthickness=0)
+tela.pack()
+
+botao_jogar = tk.Button(janela, text="JOGAR", command=iniciar_partida, bg=COR_BOTAO, fg=COR_TEXTO, font=("Arial", 13, "bold"))
+botao_sair = tk.Button(janela, text="Sair", command=encerrar_programa, bg=COR_PERIGO, fg=COR_TEXTO, font=("Arial", 11, "bold"))
+botao_reiniciar = tk.Button(janela, text="Jogar novamente", command=reiniciar_jogo, bg=COR_BOTAO, fg=COR_TEXTO, font=("Arial", 11, "bold"))
+botao_menu = tk.Button(janela, text="Menu", command=mostrar_menu, bg=COR_BOTAO_SECUNDARIO, fg=COR_TEXTO, font=("Arial", 11, "bold"))
+
+janela.bind("<KeyPress>", mover_jogador)
+mostrar_menu()
+atualizar_tempo()
+janela.mainloop()
